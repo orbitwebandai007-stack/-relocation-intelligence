@@ -6,8 +6,6 @@ import {
   calculateMovingCosts,
   calculateNeighbourhoods,
   estimateExpenses,
-  evaluateRelocationVerdict,
-  formatINR,
   getChosenNeighbourhood,
 } from '../data/relocationData';
 import {
@@ -20,6 +18,14 @@ import {
   RelocationVerdict,
   ScoredNeighbourhood,
 } from '../types';
+import {
+  EvaluatedRelocationVerdict,
+  VERDICT_MODEL_VERSION,
+  VerdictTone as VerdictCalcTone,
+  calculateRelocationVerdict,
+  isCurrentVerdictModel,
+  mapAttractivenessStatusToMeta,
+} from './verdictCalculator';
 import { RouteInfo } from './routingService';
 import type { BlueprintPdfPayload } from './blueprintPdfService';
 import {
@@ -57,6 +63,16 @@ import {
   ExpenseItemMeta,
   calculateLivingExpenses,
 } from './expenseCalculator';
+import {
+  DEFAULT_PROJECTION_ASSUMPTIONS,
+  PROJECTION_MODEL_VERSION,
+  ProjectionAssumptions,
+  ProjectionResult,
+  calculateCurrentCityProjection,
+  calculateMultiYearProjection,
+  getProjectionCalculationDisclosures,
+  isCurrentProjectionModel,
+} from './projectionCalculator';
 
 export {
   buildRouteMapFromSnapshot,
@@ -81,7 +97,7 @@ export type {
   ResolvedCommuteMetrics,
 } from './financialCore';
 
-export type VerdictTone = 'favourable' | 'balanced' | 'challenging';
+export type VerdictTone = Exclude<VerdictCalcTone, 'unavailable'>;
 
 export interface DerivedScenarioView {
   core: FinancialCoreMetrics;
@@ -91,6 +107,7 @@ export interface DerivedScenarioView {
   housingLabel: string;
   officeDaysLabel: string;
   annualRentIncreasePct: number;
+  projection: ProjectionResult;
 }
 
 export interface DerivedFinancialResult {
@@ -110,10 +127,24 @@ export interface DerivedFinancialResult {
   commute: ResolvedCommuteMetrics;
   /** Centralised authoritative salary resolution (FY 2026-27 CTC estimate, user-provided, or legacy snapshot) */
   salary: AuthoritativeSalaryResult;
-  /** Automated relocation verdict when sufficient financial inputs exist, otherwise null */
-  verdict: RelocationVerdict | null;
-  verdictTone: VerdictTone | null;
+  /** Centralized 36-month projections for current city, baseline destination, and effective scenario */
+  projections: {
+    currentCity: ProjectionResult;
+    baseline: ProjectionResult;
+    effective: ProjectionResult;
+    assumptions: ProjectionAssumptions;
+    modelVersion: string;
+    hasLegacyProjection: boolean;
+    legacyWealth3Yr: number | null;
+    disclosures: ReturnType<typeof getProjectionCalculationDisclosures>;
+  };
+  /** Automated relocation verdict (verdict-v2) when sufficient financial inputs exist, otherwise null */
+  verdict: EvaluatedRelocationVerdict | null;
+  verdictTone: VerdictTone | 'unavailable' | null;
   verdictLabel: string | null;
+  verdictModelVersion: string;
+  hasLegacyVerdict: boolean;
+  legacyVerdictLabel: string | null;
   /** Non-fatal validation warnings for invalid persisted overrides ignored at calculation boundary */
   validationWarnings: string[];
   /** Transparent assumptions active for the effective calculation */
@@ -122,6 +153,11 @@ export interface DerivedFinancialResult {
     brokerageMonths: number;
     isCustomDepositMonths: boolean;
     annualRentIncreasePct: number;
+    annualSalaryGrowthPct: number;
+    annualNonRentInflationPct: number;
+    annualInvestmentReturnPct: number;
+    projectionModelVersion: string;
+    hasLegacyProjection: boolean;
     officeDaysLabel: string;
     housingLabel: string;
     transportLabel: string;
@@ -163,15 +199,12 @@ export function resolveEffectivePropertyType(
 }
 
 export function mapVerdictStatusToTone(
-  status: RelocationVerdict['status']
-): { tone: VerdictTone; label: string } {
-  if (status === 'highly_favourable') {
-    return { tone: 'favourable', label: 'Financially favourable' };
+  status: RelocationVerdict['status'] | EvaluatedRelocationVerdict['attractivenessStatus']
+): { tone: VerdictTone | 'unavailable'; label: string } {
+  if (status === 'incomplete') {
+    return mapAttractivenessStatusToMeta('incomplete');
   }
-  if (status === 'high_financial_risk') {
-    return { tone: 'challenging', label: 'Financially challenging' };
-  }
-  return { tone: 'balanced', label: 'Balanced outcome' };
+  return mapAttractivenessStatusToMeta(status);
 }
 
 export function hasSufficientDataForVerdict(
@@ -283,6 +316,37 @@ export function computeRelocationFinancials(
     totalUpfrontCashOverride: baselineMovingCosts.totalDay1CashRequired,
   });
 
+  const baselineRentEsc =
+    state.annualRentIncreasePct !== undefined && Number.isFinite(state.annualRentIncreasePct)
+      ? state.annualRentIncreasePct
+      : DEFAULT_PROJECTION_ASSUMPTIONS.annualRentIncreasePct;
+  const baselineSalaryGrowth =
+    state.annualSalaryGrowthPct !== undefined && Number.isFinite(state.annualSalaryGrowthPct)
+      ? state.annualSalaryGrowthPct
+      : DEFAULT_PROJECTION_ASSUMPTIONS.annualSalaryGrowthPct;
+  const baselineNonRentInfl =
+    state.annualNonRentInflationPct !== undefined && Number.isFinite(state.annualNonRentInflationPct)
+      ? state.annualNonRentInflationPct
+      : DEFAULT_PROJECTION_ASSUMPTIONS.annualNonRentInflationPct;
+  const baselineReturnRate =
+    state.investmentReturnRate !== undefined && Number.isFinite(state.investmentReturnRate)
+      ? state.investmentReturnRate
+      : DEFAULT_PROJECTION_ASSUMPTIONS.annualInvestmentReturnPct;
+
+  const baselineProjection = calculateMultiYearProjection({
+    projectedMonthlyTakeHome: projectedTakeHome,
+    monthlyNonRentExpenses: baselineEstimate.tot - baselineEstimate.e.rent,
+    monthlyCommitments: commitments,
+    monthlyRent: baselineEstimate.e.rent,
+    annualRentIncreasePct: baselineRentEsc,
+    annualSalaryGrowthPct: baselineSalaryGrowth,
+    annualNonRentInflationPct: baselineNonRentInfl,
+    annualInvestmentReturnPct: baselineReturnRate,
+    durationMonths: DEFAULT_PROJECTION_ASSUMPTIONS.durationMonths,
+    nonRefundableRelocationCost: baselineMovingCosts.totalNonRecoverableCost,
+    refundableDepositLocked: baselineMovingCosts.securityDeposit,
+  });
+
   const baselineHousingLabel = PROPERTIES[state.prop]?.[0] || 'Flat';
   const baselineOfficeLabel = `${formatOfficeAttendanceLabel(baselineOfficeDays, {
     short: true,
@@ -295,13 +359,24 @@ export function computeRelocationFinancials(
     commuteEstimate: baselineCommuteEstimate,
     housingLabel: baselineHousingLabel,
     officeDaysLabel: baselineOfficeLabel,
-    annualRentIncreasePct: 5,
+    annualRentIncreasePct: baselineRentEsc,
+    projection: baselineProjection,
   };
 
   const applied = options.forceBaseline ? null : state.appliedScenario ?? null;
   const effectiveProp = resolveEffectivePropertyType(state.prop, applied);
 
   let effectiveView: DerivedScenarioView;
+  let effectiveProjectionAssumptions: ProjectionAssumptions = {
+    durationMonths: DEFAULT_PROJECTION_ASSUMPTIONS.durationMonths,
+    annualRentIncreasePct: baselineRentEsc,
+    annualSalaryGrowthPct: baselineSalaryGrowth,
+    annualNonRentInflationPct: baselineNonRentInfl,
+    annualInvestmentReturnPct: baselineReturnRate,
+  };
+  let hasLegacyProjection = false;
+  let legacyWealth3Yr: number | null = null;
+
   if (applied) {
     const effectiveBreakdown: ExpenseBreakdown = {
       ...baselineEstimate.e,
@@ -356,6 +431,40 @@ export function computeRelocationFinancials(
       isLegacyEstimate: false,
     });
 
+    effectiveProjectionAssumptions = {
+      durationMonths:
+        applied.projectionDurationMonths ?? DEFAULT_PROJECTION_ASSUMPTIONS.durationMonths,
+      annualRentIncreasePct:
+        applied.annualRentIncreasePct ?? DEFAULT_PROJECTION_ASSUMPTIONS.annualRentIncreasePct,
+      annualSalaryGrowthPct:
+        applied.annualSalaryGrowthPct ?? DEFAULT_PROJECTION_ASSUMPTIONS.annualSalaryGrowthPct,
+      annualNonRentInflationPct:
+        applied.annualNonRentInflationPct ??
+        DEFAULT_PROJECTION_ASSUMPTIONS.annualNonRentInflationPct,
+      annualInvestmentReturnPct:
+        applied.investmentReturnRate ??
+        DEFAULT_PROJECTION_ASSUMPTIONS.annualInvestmentReturnPct,
+    };
+
+    hasLegacyProjection = !isCurrentProjectionModel(applied.projectionModelVersion);
+    if (hasLegacyProjection && Number.isFinite(applied.wealth3Yr)) {
+      legacyWealth3Yr = applied.wealth3Yr;
+    }
+
+    const effectiveProjection = calculateMultiYearProjection({
+      projectedMonthlyTakeHome: projectedTakeHome,
+      monthlyNonRentExpenses: applied.adjustedMonthlyExpenses - applied.adjustedRent,
+      monthlyCommitments: commitments,
+      monthlyRent: applied.adjustedRent,
+      annualRentIncreasePct: effectiveProjectionAssumptions.annualRentIncreasePct,
+      annualSalaryGrowthPct: effectiveProjectionAssumptions.annualSalaryGrowthPct,
+      annualNonRentInflationPct: effectiveProjectionAssumptions.annualNonRentInflationPct,
+      annualInvestmentReturnPct: effectiveProjectionAssumptions.annualInvestmentReturnPct,
+      durationMonths: effectiveProjectionAssumptions.durationMonths,
+      nonRefundableRelocationCost: applied.adjustedNonRecoverableCost,
+      refundableDepositLocked: applied.adjustedDeposit,
+    });
+
     effectiveView = {
       core: effectiveCore,
       expenseBreakdown: effectiveBreakdown,
@@ -363,24 +472,75 @@ export function computeRelocationFinancials(
       commuteEstimate: effectiveCommuteEstimate,
       housingLabel: applied.housingLabel || baselineHousingLabel,
       officeDaysLabel,
-      annualRentIncreasePct: applied.annualRentIncreasePct,
+      annualRentIncreasePct: effectiveProjectionAssumptions.annualRentIncreasePct,
+      projection: effectiveProjection,
     };
   } else {
+    hasLegacyProjection = Boolean(
+      state.projectionModelVersion && !isCurrentProjectionModel(state.projectionModelVersion)
+    );
     effectiveView = baselineView;
   }
 
+  const currentCityProjection = calculateCurrentCityProjection({
+    currentMonthlyTakeHome: currentTakeHome,
+    currentMonthlyLivingExpenses: currentLiving,
+    monthlyCommitments: commitments,
+    annualRentIncreasePct: effectiveProjectionAssumptions.annualRentIncreasePct,
+    annualSalaryGrowthPct: effectiveProjectionAssumptions.annualSalaryGrowthPct,
+    annualNonRentInflationPct: effectiveProjectionAssumptions.annualNonRentInflationPct,
+    annualInvestmentReturnPct: effectiveProjectionAssumptions.annualInvestmentReturnPct,
+    durationMonths: effectiveProjectionAssumptions.durationMonths,
+  });
+
+  const activeProjectionModelVersion = applied?.projectionModelVersion
+    ? applied.projectionModelVersion
+    : hasLegacyProjection
+    ? state.projectionModelVersion || 'legacy'
+    : PROJECTION_MODEL_VERSION;
+
+  const projectionDisclosures = getProjectionCalculationDisclosures(
+    effectiveProjectionAssumptions
+  );
+
+  const hasManualExpenseOverrides = Object.values(baselineExpenseCheck.overrides || {}).some(
+    (v) => v !== undefined && Number.isFinite(v)
+  );
+  const effectiveOfficeDays = applied ? applied.officeDays : baselineOfficeDays;
+  const effectiveIsFullyRemote = effectiveOfficeDays === 0;
   const canEvaluateVerdict = hasSufficientDataForVerdict(effectiveStateForCalc, chosenArea);
-  const verdict = canEvaluateVerdict
-    ? evaluateRelocationVerdict(
-        cityKey,
-        chosenArea,
-        options.forceBaseline
-          ? { ...effectiveStateForCalc, appliedScenario: null }
-          : effectiveStateForCalc,
-        effectiveView.movingCosts
-      )
+  const verdict: EvaluatedRelocationVerdict | null = canEvaluateVerdict
+    ? calculateRelocationVerdict({
+        originCity: originLabel,
+        destCityName: cityData.name,
+        neighbourhoodName: chosenArea.a[0],
+        workplaceName: activeWp.name,
+        core: effectiveView.core,
+        expenseBreakdown: effectiveView.expenseBreakdown,
+        movingCosts: effectiveView.movingCosts,
+        commute: {
+          effectiveMin: Number.isFinite(commute.effectiveMin) ? commute.effectiveMin : null,
+          roadKm: Number.isFinite(commute.roadKm) ? commute.roadKm : null,
+          isFullyRemote: effectiveIsFullyRemote,
+          durationApplicable: !effectiveIsFullyRemote,
+          isModeledFallback: commute.isModeledFallback,
+          maxAcceptableCommute: state.maxc ?? 45,
+        },
+        availableFunds: state.availableSavings,
+        bufferPreference: state.emergencyBufferPreference,
+        salaryIsEstimated: !resolvedSalary.isUserProvided,
+        hasManualExpenseOverrides,
+        hasAppliedScenario: Boolean(applied),
+        appliedScenarioMonthlyDelta: applied?.monthlyDelta,
+      })
     : null;
-  const mappedVerdict = verdict ? mapVerdictStatusToTone(verdict.status) : null;
+  const hasLegacyVerdict = Boolean(
+    state.legacyVerdictSnapshot ||
+      (state.verdictModelVersion && !isCurrentVerdictModel(state.verdictModelVersion))
+  );
+  const mappedVerdict = verdict
+    ? { tone: verdict.attractivenessTone, label: verdict.attractivenessLabel }
+    : null;
 
   const baselineLivingMeta = calculateLivingExpenses({
     cityKey,
@@ -410,15 +570,35 @@ export function computeRelocationFinancials(
     effective: effectiveView,
     commute,
     salary: resolvedSalary,
+    projections: {
+      currentCity: currentCityProjection,
+      baseline: baselineProjection,
+      effective: effectiveView.projection,
+      assumptions: effectiveProjectionAssumptions,
+      modelVersion: activeProjectionModelVersion,
+      hasLegacyProjection,
+      legacyWealth3Yr,
+      disclosures: projectionDisclosures,
+    },
     verdict,
     verdictTone: mappedVerdict?.tone ?? null,
     verdictLabel: mappedVerdict?.label ?? null,
+    verdictModelVersion: hasLegacyVerdict
+      ? state.verdictModelVersion || 'legacy'
+      : VERDICT_MODEL_VERSION,
+    hasLegacyVerdict,
+    legacyVerdictLabel: state.legacyVerdictSnapshot?.badgeLabel ?? null,
     validationWarnings,
     assumptions: {
       depositMonths: effectiveView.movingCosts.depositMonths,
       brokerageMonths: effectiveView.movingCosts.brokerageMonths,
       isCustomDepositMonths: movingCheck.depositMonthsOverride !== undefined,
       annualRentIncreasePct: effectiveView.annualRentIncreasePct,
+      annualSalaryGrowthPct: effectiveProjectionAssumptions.annualSalaryGrowthPct,
+      annualNonRentInflationPct: effectiveProjectionAssumptions.annualNonRentInflationPct,
+      annualInvestmentReturnPct: effectiveProjectionAssumptions.annualInvestmentReturnPct,
+      projectionModelVersion: activeProjectionModelVersion,
+      hasLegacyProjection,
       officeDaysLabel: effectiveView.officeDaysLabel,
       housingLabel: effectiveView.housingLabel,
       transportLabel: TRANSPORT_MODES[state.tr] || 'Transit',
@@ -451,7 +631,7 @@ export function computeRelocationFinancials(
  * Step 09 (Screen11BlueprintReport) and Saved Plans PDF exports (Screen12SavedPlans).
  */
 export function buildVerdictHighlights(
-  state: RelocationState,
+  _state: RelocationState,
   financials: DerivedFinancialResult
 ): {
   advantages: string[];
@@ -459,107 +639,20 @@ export function buildVerdictHighlights(
   mostSignificantAdvantage: string;
   mostSignificantTradeOff: string;
 } {
-  const { core, movingCosts } = financials.effective;
-  const maxAcceptableCommute = state.maxc ?? 45;
-  const originCity = (state.from || '').trim() || 'Current city';
-  const commuteMin = financials.commute.effectiveMin;
-  const advantages: string[] = [];
-  const tradeOffs: string[] = [];
-
-  if (core.additionalMonthlySavings > 0) {
-    advantages.push(
-      `Estimated monthly savings increase by ${formatINR(core.additionalMonthlySavings)}/mo (${formatINR(
-        core.annualSavingsDiff
-      )}/year est.).`
-    );
+  if (financials.verdict) {
+    return {
+      advantages: financials.verdict.advantages,
+      tradeOffs: financials.verdict.tradeOffs,
+      mostSignificantAdvantage: financials.verdict.mostSignificantAdvantage,
+      mostSignificantTradeOff: financials.verdict.mostSignificantTradeOff,
+    };
   }
-  if (
-    core.projectedSavingsRate !== null &&
-    core.savingsRateChangePts !== null &&
-    core.savingsRateChangePts > 0
-  ) {
-    advantages.push(
-      `Projected savings rate improves by +${Math.round(core.savingsRateChangePts)} pts to ${Math.round(
-        core.projectedSavingsRate
-      )}% of take-home pay.`
-    );
-  } else if (core.projectedSavingsRate !== null && core.projectedSavingsRate >= 25) {
-    advantages.push(
-      `Maintains a strong ${Math.round(core.projectedSavingsRate)}% projected monthly savings rate.`
-    );
-  }
-  if (commuteMin <= maxAcceptableCommute) {
-    advantages.push(
-      `Estimated ~${commuteMin}-minute one-way commute fits within your ${maxAcceptableCommute}-minute comfort limit.`
-    );
-  }
-  if (core.projectedTakeHome > core.currentTakeHome) {
-    advantages.push(
-      `Monthly take-home income grows by ${formatINR(
-        core.projectedTakeHome - core.currentTakeHome
-      )}/mo compared to ${originCity}.`
-    );
-  }
-  if (advantages.length === 0) {
-    advantages.push(
-      `Opportunity provides exposure to ${financials.cityName}'s job market near ${financials.workplaceName}.`
-    );
-  }
-
-  if (core.projectedSavings < 0) {
-    tradeOffs.push(
-      `Projected monthly shortfall of ${formatINR(
-        Math.abs(core.projectedSavings)
-      )}/mo after living costs and commitments.`
-    );
-  } else if (core.additionalMonthlySavings < 0) {
-    tradeOffs.push(
-      `Estimated monthly savings are ${formatINR(
-        Math.abs(core.additionalMonthlySavings)
-      )}/mo lower than in ${originCity}.`
-    );
-  }
-  if (core.projectedLiving > core.currentLiving) {
-    tradeOffs.push(
-      `Monthly living expenses rise by ${formatINR(
-        core.projectedLiving - core.currentLiving
-      )}/mo compared to ${originCity}.`
-    );
-  }
-  if (commuteMin > maxAcceptableCommute) {
-    tradeOffs.push(
-      `Estimated ~${commuteMin}-minute one-way commute exceeds your ${maxAcceptableCommute}-minute preference.`
-    );
-  }
-  if (core.totalUpfrontCash > 0) {
-    tradeOffs.push(
-      `Upfront Day-1 cash requirement of ${formatINR(core.totalUpfrontCash)} (${formatINR(
-        core.refundableDeposit
-      )} refundable deposit over ${movingCosts.depositMonths} mo).`
-    );
-  }
-  if (core.economicRecoveryMonths === null) {
-    tradeOffs.push(
-      `Non-refundable moving expenses (${formatINR(
-        core.nonRefundableCost
-      )}) are not recovered through monthly savings gain.`
-    );
-  } else if (core.economicRecoveryMonths > 12) {
-    tradeOffs.push(
-      `Non-refundable costs (${formatINR(core.nonRefundableCost)}) take ~${
-        core.economicRecoveryMonths
-      } months to recover.`
-    );
-  }
-  if (tradeOffs.length === 0) {
-    tradeOffs.push('Market rents, deposits, and peak-hour commute times may vary from estimates.');
-  }
-
   return {
-    advantages,
-    tradeOffs,
-    mostSignificantAdvantage: advantages[0],
-    mostSignificantTradeOff: tradeOffs[0],
+    advantages: ['Assessment is incomplete — no financial advantages are assumed yet.'],
+    tradeOffs: ['Complete salary and expense details to evaluate trade-offs.'],
+    mostSignificantAdvantage:
+      'Complete salary details in Step 03 to identify potential financial advantages.',
+    mostSignificantTradeOff: 'Complete salary and expense details to evaluate trade-offs.',
   };
 }
 
@@ -647,12 +740,41 @@ export function buildBlueprintPdfPayload(
     recoveryMonths: core.economicRecoveryMonths,
     liquidityRecoveryMonths: core.liquidityRecoveryMonths,
     annualRentIncreasePct,
-    verdictLabel: financials.verdictLabel ?? 'Verdict unavailable',
+    projectionSummary: {
+      modelVersion: financials.projections.modelVersion,
+      hasLegacyProjection: financials.projections.hasLegacyProjection,
+      legacyWealth3Yr: financials.projections.legacyWealth3Yr,
+      durationMonths: financials.projections.assumptions.durationMonths,
+      annualRentIncreasePct: financials.projections.assumptions.annualRentIncreasePct,
+      annualSalaryGrowthPct: financials.projections.assumptions.annualSalaryGrowthPct,
+      annualNonRentInflationPct: financials.projections.assumptions.annualNonRentInflationPct,
+      annualInvestmentReturnPct: financials.projections.assumptions.annualInvestmentReturnPct,
+      currentCity3YrBalance: financials.projections.currentCity.endingBalance,
+      currentCity3YrContributions: financials.projections.currentCity.cumulativeContributions,
+      currentCity3YrGrowth: financials.projections.currentCity.hypotheticalInvestmentGrowth,
+      baseline3YrBalance: financials.projections.baseline.endingBalance,
+      effective3YrBalance: financials.projections.effective.endingBalance,
+      effective3YrContributions: financials.projections.effective.cumulativeContributions,
+      effective3YrGrowth: financials.projections.effective.hypotheticalInvestmentGrowth,
+      nonRefundableRelocationCost: financials.projections.effective.nonRefundableRelocationCost,
+      refundableDepositLocked: financials.projections.effective.refundableDepositLocked,
+      netAfterNonRefundableCost: financials.projections.effective.netAfterNonRefundableCost,
+      isCurrentCitySimplified: financials.projections.currentCity.isSimplifiedComparison,
+      currentCitySimplificationNote: financials.projections.currentCity.simplificationNote,
+      disclosures: financials.projections.disclosures,
+    },
+    verdictLabel: financials.verdictLabel ?? 'Incomplete assessment',
     verdictHeadline: verdict?.headline ?? 'Insufficient financial data to compute a relocation verdict.',
     verdictRationale:
       verdict?.rationale ??
       'Complete salary and living-expense inputs to generate a full financial verdict.',
     verdictTone: financials.verdictTone ?? 'unavailable',
+    verdictModelVersion: financials.verdictModelVersion,
+    hasLegacyVerdict: financials.hasLegacyVerdict,
+    legacyVerdictLabel: financials.legacyVerdictLabel,
+    cashReadiness: verdict?.cashReadiness ?? null,
+    recommendations: verdict?.recommendations ?? [],
+    verdictHeuristicNote: verdict?.heuristicNote,
     mostSignificantAdvantage: highlights.mostSignificantAdvantage,
     mostSignificantTradeOff: highlights.mostSignificantTradeOff,
     advantages: highlights.advantages,

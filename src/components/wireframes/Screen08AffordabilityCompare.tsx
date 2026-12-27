@@ -4,9 +4,12 @@ import {
   ArrowRight,
   Check,
   CheckCircle2,
+  Map as MapIcon,
   SlidersHorizontal,
 } from 'lucide-react';
 import { AssessmentHeader } from '../assessment/AssessmentHeader';
+import { DiscoveryMap } from '../assessment/DiscoveryMap';
+import { COMPARISON_ROUTE_PALETTE } from '../../services/mapStyle';
 import { WireframeScreenProps } from './wireframeTypes';
 import {
   CITIES,
@@ -198,6 +201,8 @@ export const Screen08AffordabilityCompare: React.FC<WireframeScreenProps> = ({
   onUpdateState,
   onNavigate,
   scoredNeighbourhoods,
+  routeMap,
+  onRouteLoaded,
 }) => {
   const currentCityData = CITIES[state.city] || CITIES.blr;
   const currentWp = state.wp || {
@@ -225,6 +230,8 @@ export const Screen08AffordabilityCompare: React.FC<WireframeScreenProps> = ({
     }
     return null;
   });
+  const [showComparisonMap, setShowComparisonMap] = useState<boolean>(true);
+  const [hoveredAreaId, setHoveredAreaId] = useState<number | null>(null);
 
   // Sync cleanly when a saved plan is restored or fresh journey starts
   useEffect(() => {
@@ -442,9 +449,55 @@ export const Screen08AffordabilityCompare: React.FC<WireframeScreenProps> = ({
             </button>
           </div>
         ) : (
-          /* Side-by-Side Comparison Matrix (horizontal scroll strictly contained on mobile/tablet) */
-          <div className="rounded-[14px] border border-[var(--ww-border,#EAEDE8)] bg-white overflow-x-auto">
-            <div className="w-full" style={{ minWidth: comparedEntries.length === 2 ? '640px' : '840px' }}>
+          <div className="space-y-6">
+            {/* Multi-route Spatial Comparison Map */}
+            <section
+              aria-label="Shortlisted neighbourhoods comparison map"
+              className="rounded-[14px] border border-[var(--ww-border,#EAEDE8)] bg-white overflow-hidden"
+            >
+              <div className="px-5 py-3 flex items-center justify-between gap-3 border-b border-[var(--ww-border,#EAEDE8)] bg-[var(--ww-surface-secondary,#F4F5F0)]/60">
+                <div className="flex items-center gap-2 min-w-0">
+                  <MapIcon className="w-4 h-4 text-[var(--ww-forest,#163300)] shrink-0" strokeWidth={1.9} />
+                  <span className="text-[13px] font-semibold text-[var(--ww-forest,#163300)] truncate">
+                    Corridor map to {wpShortName}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowComparisonMap((prev) => !prev)}
+                  className="text-[12.5px] font-semibold text-[var(--ww-forest,#163300)] hover:underline cursor-pointer shrink-0"
+                >
+                  {showComparisonMap ? 'Hide map' : 'Show map'}
+                </button>
+              </div>
+              {showComparisonMap && (
+                <div className="h-[300px] sm:h-[340px] w-full relative">
+                  <DiscoveryMap
+                    city={state.city}
+                    workplace={currentWp}
+                    neighbourhoods={comparedEntries.map((e) => e.area)}
+                    comparisonAreas={comparedEntries.map((e) => e.area)}
+                    mode="compare"
+                    expandedId={null}
+                    preferredId={preferredId}
+                    hoveredId={hoveredAreaId}
+                    shortlistedIds={shortlistedIds}
+                    isExpandedView={false}
+                    onToggleExpandView={() => {}}
+                    onMarkerClick={(id) => handleSelectPreferred(id)}
+                    onMarkerHover={setHoveredAreaId}
+                    onRouteLoaded={onRouteLoaded}
+                    routeMap={routeMap}
+                    showExpandControl={false}
+                    showPopup={false}
+                  />
+                </div>
+              )}
+            </section>
+
+            {/* Side-by-Side Comparison Matrix (horizontal scroll strictly contained on mobile/tablet) */}
+            <div className="rounded-[14px] border border-[var(--ww-border,#EAEDE8)] bg-white overflow-x-auto">
+              <div className="w-full" style={{ minWidth: comparedEntries.length === 2 ? '640px' : '840px' }}>
               {/* Column Headers Row */}
               <div
                 className="grid border-b border-[var(--ww-border,#EAEDE8)]"
@@ -459,8 +512,9 @@ export const Screen08AffordabilityCompare: React.FC<WireframeScreenProps> = ({
                   </span>
                 </div>
 
-                {comparedEntries.map((entry) => {
+                {comparedEntries.map((entry, entryIdx) => {
                   const isPreferred = preferredId === entry.area.i;
+                  const routeToken = COMPARISON_ROUTE_PALETTE[entryIdx % COMPARISON_ROUTE_PALETTE.length];
                   const summary = buildRecommendationSummary(entry, {
                     lowestRent: wins.lowestRent.ids,
                     shortestCommute: wins.shortestCommute.ids,
@@ -471,17 +525,29 @@ export const Screen08AffordabilityCompare: React.FC<WireframeScreenProps> = ({
                   return (
                     <div
                       key={entry.area.i}
+                      onMouseEnter={() => setHoveredAreaId(entry.area.i)}
+                      onMouseLeave={() => setHoveredAreaId(null)}
                       className={`p-5 border-r border-[var(--ww-border,#EAEDE8)] last:border-r-0 flex flex-col justify-between gap-4 transition-colors ${
                         isPreferred
                           ? 'bg-[var(--ww-lime-soft,#ECF9E0)]/70 shadow-[inset_0_3px_0_0_#163300]'
+                          : hoveredAreaId === entry.area.i
+                          ? 'bg-[var(--ww-surface-secondary,#F4F5F0)]/55'
                           : 'bg-white'
                       }`}
                     >
                       <div>
                         <div className="flex items-start justify-between gap-2">
-                          <h2 className="text-[17px] font-semibold text-[var(--ww-text-primary,#162117)] leading-snug">
-                            {entry.shortName}
-                          </h2>
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className="w-3 h-3 rounded-full shrink-0"
+                              style={{ backgroundColor: routeToken.color }}
+                              title={`Map route colour (${routeToken.patternLabel})`}
+                              aria-hidden="true"
+                            />
+                            <h2 className="text-[17px] font-semibold text-[var(--ww-text-primary,#162117)] leading-snug">
+                              {entry.shortName}
+                            </h2>
+                          </div>
                           <button
                             type="button"
                             onClick={() => handleRemove(entry.area.i)}
@@ -894,6 +960,7 @@ export const Screen08AffordabilityCompare: React.FC<WireframeScreenProps> = ({
                 ))}
               </div>
             </div>
+          </div>
           </div>
         )}
       </main>

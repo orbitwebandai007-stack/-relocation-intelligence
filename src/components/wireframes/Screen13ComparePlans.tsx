@@ -19,6 +19,7 @@ import {
   deriveDetailedPlanMetrics,
   loadWorkspacePlans,
 } from '../../services/workspaceStorage';
+import { compareProjectionAssumptions } from '../../services/projectionCalculator';
 
 function formatSignedINR(amount: number): string {
   const rounded = Math.round(amount);
@@ -391,6 +392,16 @@ export const Screen13ComparePlans: React.FC<WireframeScreenProps> = ({
   const hasDifferentBaselines =
     uniqueOrigins.size > 1 || uniqueCurrentSal.size > 1 || uniqueCommitments.size > 1;
 
+  // Detect differing projection assumptions or legacy model versions across compared plans
+  const projectionAssumptionComparison = compareProjectionAssumptions(
+    comparedMetrics.map((m) => ({
+      id: m.summary.id,
+      label: `${m.summary.origin} → ${m.summary.city}`,
+      assumptions: m.projectionAssumptions,
+      modelVersion: m.projectionModelVersion,
+    }))
+  );
+
   // Dynamic objective metric winners (handling ties accurately!)
   const savingsWinners = findWinners(
     comparedMetrics,
@@ -577,6 +588,35 @@ export const Screen13ComparePlans: React.FC<WireframeScreenProps> = ({
               ? formatSignedPts(m.savingsRateDeltaPts)
               : '—',
         },
+        {
+          label: '3-year cumulative savings (est.)',
+          values: (m) =>
+            m.projection3YrBalance !== null
+              ? `${formatINR(m.projection3YrBalance)}${
+                  m.hasLegacyProjection ? ' (legacy)' : ''
+                }`
+              : 'Unavailable',
+          raw: (m) =>
+            projectionAssumptionComparison.hasMismatch || m.hasLegacyProjection
+              ? null
+              : m.projection3YrBalance,
+          highlightMode: 'max',
+          highlightLabel: 'Highest',
+          isBold: true,
+        },
+        {
+          label: '3-year net after non-refundable costs',
+          values: (m) =>
+            m.projection3YrNetAfterRelocationCost !== null
+              ? formatINR(m.projection3YrNetAfterRelocationCost)
+              : 'Unavailable',
+          raw: (m) =>
+            projectionAssumptionComparison.hasMismatch || m.hasLegacyProjection
+              ? null
+              : m.projection3YrNetAfterRelocationCost,
+          highlightMode: 'max',
+          highlightLabel: 'Highest',
+        },
       ],
     },
     {
@@ -694,9 +734,43 @@ export const Screen13ComparePlans: React.FC<WireframeScreenProps> = ({
       title: 'Scenario assumptions',
       rows: [
         {
-          label: 'Relocation verdict',
-          values: (m) => m.summary.verdictLabel || 'Verdict unavailable',
+          label: 'Financial attractiveness',
+          values: (m) => m.summary.verdictLabel || 'Incomplete assessment',
           isVerdict: true,
+        },
+        {
+          label: 'Cash readiness',
+          values: (m) => m.cashReadinessLabel,
+        },
+        {
+          label: 'Available relocation funds',
+          values: (m) =>
+            m.availableFunds !== null ? formatINR(m.availableFunds) : 'Not provided',
+        },
+        {
+          label: 'Funding shortfall',
+          values: (m) =>
+            m.fundingShortfall === null
+              ? 'Unknown'
+              : m.fundingShortfall > 0
+              ? formatINR(m.fundingShortfall)
+              : '₹0 (covered)',
+        },
+        {
+          label: 'Emergency buffer status',
+          values: (m) =>
+            !m.bufferAssessed || m.bufferTargetAmount === null
+              ? 'Not assessed'
+              : m.bufferShortfall !== null && m.bufferShortfall > 0
+              ? `${formatINR(m.bufferShortfall)} below target`
+              : m.availableFunds !== null && (m.fundingShortfall ?? 0) === 0
+              ? 'Covered'
+              : `Target ${formatINR(m.bufferTargetAmount)}`,
+        },
+        {
+          label: 'Verdict model',
+          values: (m) =>
+            m.hasLegacyVerdict ? 'Legacy (preserved)' : m.verdictModelVersion,
         },
         {
           label: 'Accommodation adjustment',
@@ -709,6 +783,25 @@ export const Screen13ComparePlans: React.FC<WireframeScreenProps> = ({
         {
           label: 'Annual rent escalation',
           values: (m) => `${m.annualRentIncreasePct}% / year`,
+        },
+        {
+          label: 'Annual salary growth',
+          values: (m) => `${m.annualSalaryGrowthPct}% / year`,
+        },
+        {
+          label: 'Non-rent expense inflation',
+          values: (m) => `${m.annualNonRentInflationPct}% / year`,
+        },
+        {
+          label: 'Hypothetical investment return',
+          values: (m) => `${m.annualInvestmentReturnPct}% p.a.`,
+        },
+        {
+          label: 'Projection model',
+          values: (m) =>
+            m.hasLegacyProjection
+              ? 'Legacy (preserved)'
+              : m.projectionModelVersion,
         },
         {
           label: 'Custom expense overrides',
@@ -792,6 +885,15 @@ export const Screen13ComparePlans: React.FC<WireframeScreenProps> = ({
           </div>
         )}
 
+        {/* Projection assumption mismatch disclosure */}
+        {projectionAssumptionComparison.hasMismatch &&
+          projectionAssumptionComparison.summary && (
+            <div className="flex items-start gap-2.5 rounded-xl border border-[#E7D8A8] bg-[#FDF5D8] px-4 py-3 text-[12.5px] text-[#7A4F01]">
+              <Info className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{projectionAssumptionComparison.summary}</span>
+            </div>
+          )}
+
         {/* Plan Overview Cards (strictly 2 equal columns for 2 plans, 3 for 3 plans) */}
         <section
           aria-label="Compared relocation plans"
@@ -874,11 +976,28 @@ export const Screen13ComparePlans: React.FC<WireframeScreenProps> = ({
                     <h2 className="text-[22px] font-bold tracking-[-0.02em] text-[#163300]">
                       {p.city}
                     </h2>
-                    <span
-                      className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold whitespace-nowrap ${VERDICT_PILL_STYLE[tone]}`}
-                    >
-                      {p.verdictLabel || 'Verdict unavailable'}
-                    </span>
+                    <div className="flex flex-wrap items-center justify-end gap-1.5">
+                      <span
+                        className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold whitespace-nowrap ${VERDICT_PILL_STYLE[tone]}`}
+                      >
+                        {p.verdictLabel || 'Incomplete assessment'}
+                      </span>
+                      {p.cashReadinessLabel && (
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-medium border whitespace-nowrap ${
+                            p.cashReadinessStatus === 'ready'
+                              ? 'bg-[#ECF9E0] text-[#163300] border-[#CFE3BC]'
+                              : p.cashReadinessStatus === 'limited_buffer'
+                              ? 'bg-[#FDF5D8] text-[#7A4F01] border-[#E7D8A8]'
+                              : p.cashReadinessStatus === 'shortfall'
+                              ? 'bg-[#FDECEC] text-[#991B1B] border-[#F3C6C6]'
+                              : 'bg-[#F4F5F0] text-[#626B60] border-[#D5DBD2]'
+                          }`}
+                        >
+                          {p.cashReadinessLabel}
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   <p className="text-[12.5px] text-[#626B60] mt-1">

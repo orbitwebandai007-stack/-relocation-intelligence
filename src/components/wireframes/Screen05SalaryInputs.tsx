@@ -10,7 +10,18 @@ import {
 import { AssessmentHeader } from '../assessment/AssessmentHeader';
 import { WireframeScreenProps } from './wireframeTypes';
 import { formatINR } from '../../data/relocationData';
-import { EmployerPfMode, SalaryAssumptions, SalaryInputMode } from '../../types';
+import {
+  EmergencyBufferPreference,
+  EmployerPfMode,
+  SalaryAssumptions,
+  SalaryInputMode,
+} from '../../types';
+import {
+  areEmergencyBufferPreferencesEqual,
+  normalizeEmergencyBufferPreference,
+  parseAvailableFundsInput,
+  parseEmergencyBufferInput,
+} from '../../services/verdictCalculator';
 import {
   DEFAULT_SALARY_ASSUMPTIONS,
   PF_MODE_LABELS,
@@ -115,6 +126,24 @@ export const Screen05SalaryInputs: React.FC<WireframeScreenProps> = ({
   const [isBreakdownOpen, setIsBreakdownOpen] = useState<boolean>(false);
   const [submitAttempted, setSubmitAttempted] = useState<boolean>(false);
 
+  // Phase 2F optional relocation funds & emergency buffer preference
+  const [rawAvailableFunds, setRawAvailableFunds] = useState<string>(() =>
+    state.availableSavings !== undefined &&
+    state.availableSavings !== null &&
+    Number.isFinite(state.availableSavings)
+      ? String(state.availableSavings)
+      : ''
+  );
+  const [bufferMode, setBufferMode] = useState<EmergencyBufferPreference['mode']>(() =>
+    normalizeEmergencyBufferPreference(state.emergencyBufferPreference).mode
+  );
+  const [rawBufferValue, setRawBufferValue] = useState<string>(() => {
+    const pref = normalizeEmergencyBufferPreference(state.emergencyBufferPreference);
+    if (pref.mode === 'amount') return String(pref.amount);
+    if (pref.mode === 'months') return String(pref.months);
+    return '';
+  });
+
   // Track user edits so restoring an unchanged saved plan never triggers invalidation
   const hasUserEditedRef = useRef<boolean>(false);
 
@@ -157,6 +186,22 @@ export const Screen05SalaryInputs: React.FC<WireframeScreenProps> = ({
       getInitialSavingsPct(resolved.authoritativeMonthlyTakeHome, state.tgt, state.tm)
     );
     setIsLegacyLocked(resolved.isLegacyEstimate);
+    setRawAvailableFunds(
+      state.availableSavings !== undefined &&
+        state.availableSavings !== null &&
+        Number.isFinite(state.availableSavings)
+        ? String(state.availableSavings)
+        : ''
+    );
+    const syncedBuffer = normalizeEmergencyBufferPreference(state.emergencyBufferPreference);
+    setBufferMode(syncedBuffer.mode);
+    setRawBufferValue(
+      syncedBuffer.mode === 'amount'
+        ? String(syncedBuffer.amount)
+        : syncedBuffer.mode === 'months'
+        ? String(syncedBuffer.months)
+        : ''
+    );
   }, [state.journeyStartedAt, state.savedPlanId, state.journeyId]);
 
   const markEdited = () => {
@@ -210,12 +255,20 @@ export const Screen05SalaryInputs: React.FC<WireframeScreenProps> = ({
       ? 'Commitments cannot be negative.'
       : null;
 
+  const availableFundsCheck = parseAvailableFundsInput(rawAvailableFunds);
+  const availableFundsError = availableFundsCheck.valid ? null : availableFundsCheck.error;
+
+  const bufferCheck = parseEmergencyBufferInput(bufferMode, rawBufferValue);
+  const bufferError = bufferCheck.valid ? null : bufferCheck.error;
+
   const isFormValid =
     !currentSalError &&
     !currentExpensesError &&
     !ctcError &&
     !manualTakeHomeError &&
-    !commitmentsError;
+    !commitmentsError &&
+    !availableFundsError &&
+    !bufferError;
 
   const validCurrentSal =
     parsedCurrentSal !== null && !Number.isNaN(parsedCurrentSal) && parsedCurrentSal > 0
@@ -272,6 +325,8 @@ export const Screen05SalaryInputs: React.FC<WireframeScreenProps> = ({
       manualMonthlyTakeHome: validManualTakeHome,
       sal: authoritativeTakeHome,
       salaryInputsConfirmed: markConfirmed,
+      availableSavings: availableFundsCheck.value,
+      emergencyBufferPreference: bufferCheck.value ?? { mode: 'none' },
     };
 
     if (isLegacyLocked && salaryMode === 'estimate_from_ctc') {
@@ -310,6 +365,11 @@ export const Screen05SalaryInputs: React.FC<WireframeScreenProps> = ({
       nextPayload.manualMonthlyTakeHome !== state.manualMonthlyTakeHome ||
       nextPayload.salaryInputMode !== state.salaryInputMode ||
       nextPayload.salaryModelVersion !== state.salaryModelVersion ||
+      nextPayload.availableSavings !== state.availableSavings ||
+      !areEmergencyBufferPreferencesEqual(
+        nextPayload.emergencyBufferPreference,
+        state.emergencyBufferPreference
+      ) ||
       (nextPayload.salaryAssumptions !== undefined &&
         !areSalaryAssumptionsEqual(nextPayload.salaryAssumptions, state.salaryAssumptions));
 
@@ -330,6 +390,9 @@ export const Screen05SalaryInputs: React.FC<WireframeScreenProps> = ({
     isLegacyLocked,
     authoritativeTakeHome,
     targetSavingsAmount,
+    rawAvailableFunds,
+    bufferMode,
+    rawBufferValue,
   ]);
 
   const handleModeSwitch = (nextMode: SalaryInputMode) => {
@@ -917,6 +980,170 @@ export const Screen05SalaryInputs: React.FC<WireframeScreenProps> = ({
                     ) : (
                       <p className="text-[12px] text-[var(--ww-text-secondary,#626B60)]">
                         No fixed savings goal applied. Worthwhile will calculate your leftover monthly savings after destination living costs and EMIs.
+                      </p>
+                    )}
+                  </div>
+                </section>
+
+                {/* Optional Cash Readiness Inputs (Phase 2F) */}
+                <section
+                  aria-labelledby="relocation-funds-heading"
+                  className="mt-8 pt-7 border-t border-[var(--ww-border,#EAEDE8)] space-y-5"
+                >
+                  <div>
+                    <h2
+                      id="relocation-funds-heading"
+                      className="text-[14.5px] font-semibold text-[var(--ww-forest,#163300)]"
+                    >
+                      Relocation funds &amp; emergency buffer{' '}
+                      <span className="text-[12.5px] font-normal text-[var(--ww-text-secondary,#626B60)]">
+                        (optional)
+                      </span>
+                    </h2>
+                    <p className="mt-1 text-[12.5px] leading-[1.5] text-[var(--ww-text-secondary,#626B60)]">
+                      Only count accessible funds you are willing and able to allocate to moving—not locked investments or retirement savings. Leave blank if you prefer not to assess cash readiness yet.
+                    </p>
+                  </div>
+
+                  <div className="max-w-[380px]">
+                    <label
+                      htmlFor="available-relocation-funds-input"
+                      className="block text-[13.5px] font-medium text-[var(--ww-text-primary,#162117)] mb-2"
+                    >
+                      Available savings for relocation
+                    </label>
+                    <div
+                      className={`h-[48px] px-3.5 rounded-[12px] bg-white border flex items-center gap-2 transition-colors focus-within:ring-2 focus-within:ring-[var(--ww-forest,#163300)]/14 ${
+                        availableFundsError
+                          ? 'border-[#B42318] focus-within:border-[#B42318]'
+                          : 'border-[#D5DBD2] focus-within:border-[var(--ww-forest,#163300)]'
+                      }`}
+                    >
+                      <span
+                        className="text-[14px] text-[var(--ww-text-secondary,#626B60)] select-none shrink-0"
+                        aria-hidden="true"
+                      >
+                        ₹
+                      </span>
+                      <input
+                        id="available-relocation-funds-input"
+                        type="number"
+                        inputMode="numeric"
+                        min={0}
+                        step={5000}
+                        value={rawAvailableFunds}
+                        onChange={(e) => {
+                          markEdited();
+                          setRawAvailableFunds(e.target.value);
+                        }}
+                        placeholder="Leave blank if unknown"
+                        aria-invalid={Boolean(availableFundsError)}
+                        className="w-full min-w-0 bg-transparent text-[15px] font-medium text-[var(--ww-text-primary,#162117)] tabular-nums focus:outline-none placeholder:text-[#A4ACA1]"
+                      />
+                    </div>
+                    {availableFundsError ? (
+                      <p role="alert" className="mt-1.5 text-[12px] text-[#B42318]">
+                        {availableFundsError}
+                      </p>
+                    ) : (
+                      <p className="mt-1.5 text-[12px] text-[var(--ww-text-secondary,#626B60)]">
+                        Enter ₹0 if you have no funds currently set aside. Blank means unknown.
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Optional Emergency Buffer Preference */}
+                  <div className="max-w-[440px] space-y-2.5">
+                    <span className="block text-[13px] font-medium text-[var(--ww-text-primary,#162117)]">
+                      Desired emergency buffer after moving{' '}
+                      <span className="font-normal text-[var(--ww-text-secondary,#626B60)]">
+                        (optional)
+                      </span>
+                    </span>
+                    <div
+                      role="radiogroup"
+                      aria-label="Emergency buffer preference"
+                      className="inline-flex flex-wrap p-1 rounded-full bg-[var(--ww-surface-secondary,#F4F5F0)] border border-[var(--ww-border,#EAEDE8)] gap-0.5"
+                    >
+                      {(
+                        [
+                          { id: 'none', label: 'No preference' },
+                          { id: 'amount', label: 'Fixed amount (₹)' },
+                          { id: 'months', label: 'Months of essentials' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={bufferMode === opt.id}
+                          onClick={() => {
+                            markEdited();
+                            setBufferMode(opt.id);
+                            if (opt.id === 'none') setRawBufferValue('');
+                          }}
+                          className={`px-3 py-1.5 rounded-full text-[12px] font-medium transition-colors cursor-pointer ${
+                            bufferMode === opt.id
+                              ? 'bg-white text-[var(--ww-forest,#163300)] shadow-xs border border-[#D5DBD2]'
+                              : 'text-[var(--ww-text-secondary,#626B60)] hover:text-[var(--ww-text-primary,#162117)]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {bufferMode !== 'none' && (
+                      <div className="max-w-[260px] pt-1">
+                        <div
+                          className={`h-[44px] px-3.5 rounded-[12px] bg-white border flex items-center gap-2 transition-colors focus-within:ring-2 focus-within:ring-[var(--ww-forest,#163300)]/14 ${
+                            bufferError
+                              ? 'border-[#B42318] focus-within:border-[#B42318]'
+                              : 'border-[#D5DBD2] focus-within:border-[var(--ww-forest,#163300)]'
+                          }`}
+                        >
+                          {bufferMode === 'amount' && (
+                            <span className="text-[14px] text-[var(--ww-text-secondary,#626B60)] select-none">
+                              ₹
+                            </span>
+                          )}
+                          <input
+                            id="emergency-buffer-input"
+                            type="number"
+                            inputMode="decimal"
+                            min={0}
+                            step={bufferMode === 'months' ? 0.5 : 10000}
+                            value={rawBufferValue}
+                            onChange={(e) => {
+                              markEdited();
+                              setRawBufferValue(e.target.value);
+                            }}
+                            placeholder={bufferMode === 'months' ? 'e.g. 3' : 'e.g. 150000'}
+                            aria-invalid={Boolean(bufferError)}
+                            className="w-full min-w-0 bg-transparent text-[14.5px] font-medium text-[var(--ww-text-primary,#162117)] tabular-nums focus:outline-none placeholder:text-[#A4ACA1]"
+                          />
+                          {bufferMode === 'months' && (
+                            <span className="text-[12px] text-[var(--ww-text-secondary,#626B60)] whitespace-nowrap">
+                              months
+                            </span>
+                          )}
+                        </div>
+                        {bufferError ? (
+                          <p role="alert" className="mt-1.5 text-[12px] text-[#B42318]">
+                            {bufferError}
+                          </p>
+                        ) : (
+                          <p className="mt-1.5 text-[11.5px] text-[var(--ww-text-secondary,#626B60)]">
+                            {bufferMode === 'months'
+                              ? 'Measured against estimated essential expenses (rent, 75% food, commute, utilities & EMIs).'
+                              : 'Your personal target buffer remaining after paying upfront moving costs.'}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                    {bufferMode === 'none' && (
+                      <p className="text-[11.5px] text-[var(--ww-text-secondary,#626B60)]">
+                        Without a buffer preference, we only assess immediate relocation costs and mark buffer adequacy as unassessed.
                       </p>
                     )}
                   </div>

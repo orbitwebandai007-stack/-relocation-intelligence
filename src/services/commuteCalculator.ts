@@ -119,6 +119,117 @@ export interface CommuteCalculationResult {
   modeSpecificRoutingNote: string;
 }
 
+export const MODELED_ROAD_FACTOR = 1.38;
+export const MODELED_BASELINE_MIN_PER_KM = 2.2;
+export const MODELED_MIN_BASELINE_MINUTES = 10;
+export const MODELED_FALLBACK_PEAK_MULTIPLIER = 1.55;
+
+/**
+ * Single shared modeled fallback commute estimator used across commuteCalculator,
+ * financialCore, estimateExpenses, and calculateNeighbourhoods so all consumers
+ * display identical modeled fallback distance, free-flow baseline, and peak duration.
+ */
+export function estimateModeledCommuteFromStraightLine(straightLineKm: number): {
+  straightLineKm: number;
+  roadKm: number;
+  baselineMin: number;
+  peakMin: number;
+} {
+  const safeStraight =
+    typeof straightLineKm === 'number' && Number.isFinite(straightLineKm) && straightLineKm >= 0
+      ? straightLineKm
+      : 0;
+  const roadKm = +(safeStraight * MODELED_ROAD_FACTOR).toFixed(1);
+  if (roadKm === 0) {
+    return { straightLineKm: safeStraight, roadKm: 0, baselineMin: 0, peakMin: 0 };
+  }
+  const baselineMin = Math.max(
+    MODELED_MIN_BASELINE_MINUTES,
+    Math.round(roadKm * MODELED_BASELINE_MIN_PER_KM)
+  );
+  const peakMin = Math.round(baselineMin * MODELED_FALLBACK_PEAK_MULTIPLIER);
+  return { straightLineKm: safeStraight, roadKm, baselineMin, peakMin };
+}
+
+export function estimateModeledCommuteFromRoadKm(roadKmInput: number): {
+  roadKm: number;
+  baselineMin: number;
+  peakMin: number;
+} {
+  const roadKm =
+    typeof roadKmInput === 'number' && Number.isFinite(roadKmInput) && roadKmInput >= 0
+      ? +roadKmInput.toFixed(1)
+      : 0;
+  if (roadKm === 0) {
+    return { roadKm: 0, baselineMin: 0, peakMin: 0 };
+  }
+  const baselineMin = Math.max(
+    MODELED_MIN_BASELINE_MINUTES,
+    Math.round(roadKm * MODELED_BASELINE_MIN_PER_KM)
+  );
+  const peakMin = Math.round(baselineMin * MODELED_FALLBACK_PEAK_MULTIPLIER);
+  return { roadKm, baselineMin, peakMin };
+}
+
+export interface CommuteAssumptionBounds {
+  min: number;
+  max: number;
+  label: string;
+}
+
+export const COMMUTE_ASSUMPTION_LIMITS: Record<keyof CommuteAssumptions, CommuteAssumptionBounds> = {
+  workingWeeksPerMonth: { min: 1, max: 5, label: 'Working weeks per month' },
+  publicBaseFarePerTrip: { min: 0, max: 500, label: 'Public transit base fare' },
+  publicFarePerKm: { min: 0, max: 50, label: 'Public transit fare per km' },
+  publicMonthlyPassCost: { min: 0, max: 20000, label: 'Public monthly pass cost' },
+  twoWheelerFuelPricePerLitre: { min: 1, max: 500, label: 'Two-wheeler fuel price' },
+  twoWheelerMileageKmPerLitre: { min: 5, max: 150, label: 'Two-wheeler mileage' },
+  twoWheelerMaintenancePerKm: { min: 0, max: 20, label: 'Two-wheeler maintenance per km' },
+  twoWheelerMonthlyParking: { min: 0, max: 15000, label: 'Two-wheeler monthly parking' },
+  twoWheelerFixedOwnershipMonthly: { min: 0, max: 50000, label: 'Two-wheeler fixed ownership cost' },
+  carFuelPricePerLitre: { min: 1, max: 500, label: 'Car fuel price' },
+  carMileageKmPerLitre: { min: 3, max: 60, label: 'Car mileage' },
+  carMaintenancePerKm: { min: 0, max: 30, label: 'Car maintenance per km' },
+  carParkingAndTollsPerDay: { min: 0, max: 2000, label: 'Car parking & tolls per day' },
+  carFixedOwnershipMonthly: { min: 0, max: 100000, label: 'Car fixed ownership cost' },
+  cabBaseFarePerTrip: { min: 0, max: 500, label: 'Cab base fare' },
+  cabFarePerKm: { min: 0, max: 200, label: 'Cab fare per km' },
+  comboPublicSharePct: { min: 0, max: 100, label: 'Public transit share (%)' },
+};
+
+export interface CommuteInputValidationResult {
+  valid: boolean;
+  value: number | null;
+  error: string | null;
+}
+
+/**
+ * Validates an active user commute assumption input without silently clamping.
+ * Preserves legitimate zero values where min === 0 and rejects NaN, Infinity, or out-of-range inputs.
+ */
+export function parseCommuteAssumptionInput(
+  key: keyof CommuteAssumptions,
+  raw: string | number
+): CommuteInputValidationResult {
+  const bounds = COMMUTE_ASSUMPTION_LIMITS[key];
+  const str = typeof raw === 'string' ? raw.trim() : String(raw);
+  if (str === '') {
+    return { valid: false, value: null, error: `${bounds.label} is required (${bounds.min}–${bounds.max}).` };
+  }
+  const num = Number(str);
+  if (!Number.isFinite(num)) {
+    return { valid: false, value: null, error: `Enter a finite number for ${bounds.label.toLowerCase()}.` };
+  }
+  if (num < bounds.min || num > bounds.max) {
+    return {
+      valid: false,
+      value: null,
+      error: `${bounds.label} must be between ${bounds.min} and ${bounds.max}.`,
+    };
+  }
+  return { valid: true, value: num, error: null };
+}
+
 function clampFinite(value: unknown, min: number, max: number, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
   return Math.min(max, Math.max(min, value));
@@ -129,6 +240,10 @@ export function normalizeOfficeDays(value: unknown, fallback = LEGACY_INFERRED_O
   return Math.min(7, Math.max(0, Math.round(value)));
 }
 
+/**
+ * Defensive sanitisation for historical/persisted commute assumptions.
+ * Active UI inputs must use `parseCommuteAssumptionInput` so invalid values are rejected inline.
+ */
 export function normalizeCommuteAssumptions(
   input?: Partial<CommuteAssumptions> | null
 ): CommuteAssumptions {

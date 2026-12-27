@@ -348,11 +348,28 @@ export const Screen02Dashboard: React.FC<WireframeScreenProps> = ({
                       ? ' · Adjusted scenario'
                       : ''}
                   </span>
-                  <span
-                    className={`inline-flex items-center px-3 py-1 rounded-full text-[11.5px] font-semibold ${activeToneStyle.badge}`}
-                  >
-                    {activeCompletedPlan.verdictLabel || 'Verdict unavailable'}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`inline-flex items-center px-3 py-1 rounded-full text-[11.5px] font-semibold ${activeToneStyle.badge}`}
+                    >
+                      {activeCompletedPlan.verdictLabel || 'Incomplete assessment'}
+                    </span>
+                    {activeCompletedPlan.cashReadinessLabel && (
+                      <span
+                        className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-medium border ${
+                          activeCompletedPlan.cashReadinessStatus === 'ready'
+                            ? 'bg-[#ECF9E0] text-[#163300] border-[#CFE3BC]'
+                            : activeCompletedPlan.cashReadinessStatus === 'limited_buffer'
+                            ? 'bg-[#FDF5D8] text-[#7A4F01] border-[#E7D8A8]'
+                            : activeCompletedPlan.cashReadinessStatus === 'shortfall'
+                            ? 'bg-[#FDECEC] text-[#991B1B] border-[#F3C6C6]'
+                            : 'bg-[#F4F5F0] text-[#626B60] border-[#D5DBD2]'
+                        }`}
+                      >
+                        {activeCompletedPlan.cashReadinessLabel}
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 <h2 className="text-[24px] sm:text-[26px] font-bold tracking-[-0.02em] text-[#162117] mt-4">

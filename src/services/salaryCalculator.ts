@@ -166,11 +166,61 @@ export interface AuthoritativeSalaryResult {
   shortTag: string;
 }
 
+export const SALARY_ASSUMPTION_LIMITS = {
+  variablePayPct: { min: 0, max: 50, label: 'Variable pay (%)' },
+  basicPctOfFixed: { min: 25, max: 70, label: 'Basic salary (% of fixed)' },
+  gratuityPctOfBasic: { min: 0, max: 10, label: 'Gratuity (% of Basic)' },
+  professionalTaxMonthly: {
+    min: 0,
+    max: Math.floor(MAX_ANNUAL_PROFESSIONAL_TAX / 12),
+    label: 'Monthly professional tax (₹)',
+  },
+} as const;
+
+export type NumericSalaryAssumptionKey = keyof typeof SALARY_ASSUMPTION_LIMITS;
+
+export interface SalaryAssumptionValidationResult {
+  valid: boolean;
+  value: number | null;
+  error: string | null;
+}
+
+/**
+ * Validates an active user salary assumption input without silently clamping.
+ * Preserves legitimate zero values where min === 0 and rejects NaN, Infinity, or out-of-range entries.
+ */
+export function parseSalaryAssumptionInput(
+  key: NumericSalaryAssumptionKey,
+  raw: string | number
+): SalaryAssumptionValidationResult {
+  const bounds = SALARY_ASSUMPTION_LIMITS[key];
+  const str = typeof raw === 'string' ? raw.trim() : String(raw);
+  if (str === '') {
+    return { valid: false, value: null, error: `${bounds.label} is required (${bounds.min}–${bounds.max}).` };
+  }
+  const num = Number(str);
+  if (!Number.isFinite(num)) {
+    return { valid: false, value: null, error: `Enter a finite number for ${bounds.label.toLowerCase()}.` };
+  }
+  if (num < bounds.min || num > bounds.max) {
+    return {
+      valid: false,
+      value: null,
+      error: `${bounds.label} must be between ${bounds.min} and ${bounds.max}.`,
+    };
+  }
+  return { valid: true, value: num, error: null };
+}
+
 function clamp(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min;
   return Math.min(max, Math.max(min, value));
 }
 
+/**
+ * Defensive sanitisation for historical/persisted salary assumptions.
+ * Active UI inputs should validate using `parseSalaryAssumptionInput`.
+ */
 export function normalizeSalaryAssumptions(
   input?: Partial<SalaryAssumptions> | null
 ): SalaryAssumptions {

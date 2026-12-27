@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test tests/phase1-regression.test.ts tests/financial-engine.test.ts tests/phase2b-salary.test.ts tests/phase2c-commute.test.ts tests/phase2d-expenses.test.ts"
+    "test": "tsx --test tests/phase1-regression.test.ts tests/financial-engine.test.ts tests/phase2b-salary.test.ts tests/phase2c-commute.test.ts tests/phase2d-expenses.test.ts tests/phase2e-projections.test.ts tests/phase2f-verdict.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

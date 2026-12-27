@@ -6,6 +6,10 @@ import {
   RelocationState,
   RelocationVerdict,
 } from '../types';
+import type {
+  CashReadinessAssessment,
+  VerdictRecommendation,
+} from './verdictCalculator';
 
 export interface BlueprintPdfPayload {
   originCity: string;
@@ -62,6 +66,12 @@ export interface BlueprintPdfPayload {
   verdictHeadline: string;
   verdictRationale: string;
   verdictTone: 'favourable' | 'balanced' | 'challenging' | 'unavailable';
+  verdictModelVersion?: string;
+  hasLegacyVerdict?: boolean;
+  legacyVerdictLabel?: string | null;
+  cashReadiness?: CashReadinessAssessment | null;
+  recommendations?: VerdictRecommendation[];
+  verdictHeuristicNote?: string;
   mostSignificantAdvantage: string;
   mostSignificantTradeOff: string;
   advantages: string[];
@@ -76,6 +86,29 @@ export interface BlueprintPdfPayload {
   depositLegalNote?: string;
   moveCategory?: string;
   inclusionsSummary?: string;
+  projectionSummary?: {
+    modelVersion: string;
+    hasLegacyProjection: boolean;
+    legacyWealth3Yr: number | null;
+    durationMonths: number;
+    annualRentIncreasePct: number;
+    annualSalaryGrowthPct: number;
+    annualNonRentInflationPct: number;
+    annualInvestmentReturnPct: number;
+    currentCity3YrBalance: number;
+    currentCity3YrContributions: number;
+    currentCity3YrGrowth: number;
+    baseline3YrBalance: number;
+    effective3YrBalance: number;
+    effective3YrContributions: number;
+    effective3YrGrowth: number;
+    nonRefundableRelocationCost: number;
+    refundableDepositLocked: number;
+    netAfterNonRefundableCost: number;
+    isCurrentCitySimplified: boolean;
+    currentCitySimplificationNote?: string;
+    disclosures: Array<{ title: string; body: string }>;
+  };
 }
 
 function pdfINR(amount: number): string {
@@ -306,23 +339,68 @@ export function generateBlueprintPdf(payload: BlueprintPdfPayload): {
   // --- APPLIED SCENARIO ASSUMPTIONS (when active) ---
   if (payload.appliedScenario) {
     const s = payload.appliedScenario;
+    const salG = s.annualSalaryGrowthPct ?? 0;
+    const nri = s.annualNonRentInflationPct ?? 0;
     ensureSpace(22);
     doc.setFillColor(...SURFACE);
     doc.setDrawColor(...BORDER);
-    doc.roundedRect(marginX, y, contentW, 16, 2, 2, 'FD');
+    doc.roundedRect(marginX, y, contentW, 18, 2, 2, 'FD');
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.5);
     doc.setTextColor(...FOREST);
     doc.text('APPLIED WHAT-IF SCENARIO ASSUMPTIONS', marginX + 5, y + 6);
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8.7);
+    doc.setFontSize(8.2);
     doc.setTextColor(...TEXT);
-    doc.text(
-      `Office attendance: ${payload.officeDaysLabel}  |  Housing: ${s.housingLabel}  |  Annual rent increase: ${s.annualRentIncreasePct}%  |  Return rate: ${s.investmentReturnRate}% p.a.`,
-      marginX + 5,
-      y + 11.8
+    const scenText = `Office: ${payload.officeDaysLabel}  |  Housing: ${s.housingLabel}  |  Rent esc: ${s.annualRentIncreasePct}%/yr  |  Salary growth: ${salG}%/yr  |  Non-rent infl: ${nri}%/yr  |  Return: ${s.investmentReturnRate}% p.a.`;
+    const scenLines = doc.splitTextToSize(scenText, contentW - 10);
+    doc.text(scenLines.slice(0, 2), marginX + 5, y + 11.4);
+    y += 23;
+  }
+
+  // --- CASH READINESS (Dimension B, independent from financial attractiveness) ---
+  if (payload.cashReadiness) {
+    const cr = payload.cashReadiness;
+    drawSectionTitle('Cash readiness', cr.label);
+    drawKeyValueRow(
+      'Available relocation funds',
+      cr.availableFunds !== null ? pdfINR(cr.availableFunds) : 'Not provided (unknown)'
     );
-    y += 22;
+    drawKeyValueRow('Total upfront cash requirement', pdfINR(cr.totalUpfrontCash), true);
+    drawKeyValueRow('Refundable locked capital (deposits)', pdfINR(cr.totalRecoverableCapital));
+    drawKeyValueRow('Non-refundable relocation expenses', pdfINR(cr.nonRefundableCost));
+    if (cr.fundingShortfall !== null && cr.fundingShortfall > 0) {
+      drawKeyValueRow('Funding shortfall', pdfINR(cr.fundingShortfall), true);
+    }
+    if (cr.remainingAfterUpfront !== null) {
+      drawKeyValueRow('Remaining accessible funds after upfront', pdfINR(cr.remainingAfterUpfront));
+    }
+    drawKeyValueRow(
+      'Emergency buffer preference',
+      cr.bufferAssessed && cr.bufferTargetAmount !== null
+        ? `${pdfINR(cr.bufferTargetAmount)}${
+            cr.bufferPreference.mode === 'months'
+              ? ` (${cr.bufferPreference.months} mo essential est.)`
+              : ''
+          }${
+            cr.bufferShortfall !== null && cr.bufferShortfall > 0
+              ? ` — ${pdfINR(cr.bufferShortfall)} below target`
+              : cr.availableFunds !== null && (cr.fundingShortfall ?? 0) === 0
+              ? ' — covered'
+              : ''
+          }`
+        : 'Not assessed (no buffer preference set)'
+    );
+    const crNoteLines = doc.splitTextToSize(
+      `${cr.upfrontScopeDisclosure} ${cr.depositDisclosure}`,
+      contentW
+    );
+    ensureSpace(crNoteLines.length * 3.6 + 5);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.6);
+    doc.setTextColor(...MUTED);
+    doc.text(crNoteLines, marginX, y + 2);
+    y += crNoteLines.length * 3.6 + 6;
   }
 
   // --- FOUR DECISION PILLARS ---
@@ -353,11 +431,13 @@ export function generateBlueprintPdf(payload: BlueprintPdfPayload): {
       sub: 'Share of monthly take-home pay retained after expenses and EMIs.',
     },
     {
-      label: 'UPFRONT RELOCATION COSTS',
+      label: 'RELOCATION EXPENSE RECOVERY',
       right:
-        payload.recoveryMonths !== null
+        payload.nonRecoverableCost === 0
+          ? 'Rs. 0 to recover'
+          : payload.recoveryMonths !== null
           ? `~${payload.recoveryMonths} mo recovery`
-          : 'No payback',
+          : 'No recovery',
       main: pdfINR(payload.totalDay1Cash),
       sub: `${pdfINR(payload.refundableDeposit)} refundable deposit + ${pdfINR(payload.nonRecoverableCost)} non-refundable.`,
     },
@@ -501,6 +581,65 @@ export function generateBlueprintPdf(payload: BlueprintPdfPayload): {
   );
   y += 2;
 
+  // --- 3-YEAR FINANCIAL PROJECTION ---
+  if (payload.projectionSummary) {
+    const ps = payload.projectionSummary;
+    const isLegacyProj = ps.hasLegacyProjection && ps.legacyWealth3Yr !== null;
+    drawSectionTitle(
+      `${ps.durationMonths}-month projected savings outlook`,
+      ps.hasLegacyProjection ? 'Legacy saved projection' : 'Illustrative estimate'
+    );
+    if (isLegacyProj) {
+      drawKeyValueRow(
+        'Saved legacy 3-year projection',
+        pdfINR(ps.legacyWealth3Yr as number),
+        true
+      );
+      drawKeyValueRow(
+        'Projection model status',
+        'Legacy calculation preserved (update in What-if Scenarios for breakdown)'
+      );
+    } else {
+      drawKeyValueRow(
+        `Current city (${payload.originCity}) 3-year est.${
+          ps.isCurrentCitySimplified ? ' (simplified)' : ''
+        }`,
+        pdfINR(ps.currentCity3YrBalance)
+      );
+      drawKeyValueRow(
+        `Destination (${payload.destCityName}) cumulative savings contributions`,
+        pdfINR(ps.effective3YrContributions)
+      );
+      drawKeyValueRow(
+        `Hypothetical investment growth (${ps.annualInvestmentReturnPct}% p.a., not guaranteed)`,
+        pdfINR(ps.effective3YrGrowth)
+      );
+      drawKeyValueRow(
+        `Destination (${payload.destCityName}) projected 3-year balance`,
+        pdfINR(ps.effective3YrBalance),
+        true
+      );
+      drawKeyValueRow(
+        'Non-refundable relocation costs (subtracted once)',
+        pdfINR(ps.nonRefundableRelocationCost)
+      );
+      drawKeyValueRow(
+        'Net projected 3-year balance after non-refundable costs',
+        pdfINR(ps.netAfterNonRefundableCost),
+        true
+      );
+      drawKeyValueRow(
+        'Refundable deposit locked (shown separately, not a loss)',
+        pdfINR(ps.refundableDepositLocked)
+      );
+      drawKeyValueRow(
+        'Projection assumptions',
+        `Rent esc ${ps.annualRentIncreasePct}%/yr | Salary growth ${ps.annualSalaryGrowthPct}%/yr | Non-rent infl ${ps.annualNonRentInflationPct}%/yr | Return ${ps.annualInvestmentReturnPct}% p.a.`
+      );
+    }
+    y += 2;
+  }
+
   // --- ADVANTAGES & TRADE-OFFS ---
   drawSectionTitle('Advantages & trade-offs');
   ensureSpace(36);
@@ -600,7 +739,35 @@ export function generateBlueprintPdf(payload: BlueprintPdfPayload): {
   const depositNote = payload.depositLegalNote
     ? ` Deposit guidance: ${payload.depositLegalNote}`
     : ' Deposit defaults reflect common market practice, not legally mandated amounts nationwide.';
-  const discText = `This blueprint is generated from user-provided financial inputs, planning estimates, and estimated commute durations. ${benchmarkNote}${depositNote} ${salaryNote} Society maintenance and domestic help are excluded by default unless you add them. Commute estimates use road driving route geometry with modelled peak-hour multipliers and configurable fare/fuel planning assumptions (not real-time traffic or surge pricing); vehicle loan EMIs are excluded from transport costs. Actual rents, deposits, taxes, utilities, brokerage, and travel times vary by property, season, and lease terms. Refundable deposits are treated as temporarily locked capital rather than permanent expenditure. Projections are estimates and not financial advice.`;
+  const projectionNote = payload.projectionSummary
+    ? ` How are these projections calculated? ${payload.projectionSummary.disclosures
+        .map((d) => `${d.title}: ${d.body}`)
+        .join(' ')}${
+        payload.projectionSummary.isCurrentCitySimplified &&
+        payload.projectionSummary.currentCitySimplificationNote
+          ? ` ${payload.projectionSummary.currentCitySimplificationNote}`
+          : ''
+      }`
+    : '';
+  // --- RECOMMENDED NEXT ACTIONS ---
+  if (payload.recommendations && payload.recommendations.length > 0) {
+    drawSectionTitle('Recommended next actions', 'Decision support');
+    payload.recommendations.forEach((rec) => {
+      const recLines = doc.splitTextToSize(`${rec.title}: ${rec.detail}`, contentW - 4);
+      ensureSpace(recLines.length * 3.9 + 3);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.4);
+      doc.setTextColor(...TEXT);
+      doc.text(recLines, marginX + 2, y + 2);
+      y += recLines.length * 3.9 + 3.2;
+    });
+    y += 2;
+  }
+
+  const verdictNote = payload.verdictHeuristicNote
+    ? ` Verdict methodology: ${payload.verdictHeuristicNote}`
+    : '';
+  const discText = `This blueprint is generated from user-provided financial inputs, planning estimates, and estimated commute durations. ${benchmarkNote}${depositNote} ${salaryNote} Society maintenance and domestic help are excluded by default unless you add them. Commute estimates use road driving route geometry with modelled peak-hour multipliers and configurable fare/fuel planning assumptions (not real-time traffic or surge pricing); vehicle loan EMIs are excluded from transport costs. Actual rents, deposits, taxes, utilities, brokerage, and travel times vary by property, season, and lease terms. Refundable deposits are treated as temporarily locked capital rather than permanent expenditure.${projectionNote}${verdictNote} Projections are estimates and not financial advice.`;
   const discLines = doc.splitTextToSize(discText, contentW - 8);
   const discBoxH = Math.max(20, 11 + discLines.length * 3.4);
   ensureSpace(discBoxH + 4);

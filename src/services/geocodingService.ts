@@ -1,5 +1,11 @@
 import { CityKey } from '../types';
 import { CITIES } from '../data/relocationData';
+import {
+  getCityGeocodingMeta,
+  haversineKm,
+  isValidLatLng,
+  isWithinCityRadius,
+} from './mapUtils';
 
 export interface GeocodedPlace {
   id: string;
@@ -8,6 +14,18 @@ export interface GeocodedPlace {
   lat: number;
   lng: number;
   source: 'nominatim' | 'hub' | 'manual';
+  distanceFromCityCenterKm?: number;
+}
+
+export type GeocodingErrorCode = 'rate_limited' | 'timeout' | 'network' | 'invalid_response';
+
+export class GeocodingError extends Error {
+  code: GeocodingErrorCode;
+  constructor(code: GeocodingErrorCode, message: string) {
+    super(message);
+    this.name = 'GeocodingError';
+    this.code = code;
+  }
 }
 
 interface NominatimItem {
@@ -35,13 +53,21 @@ interface NominatimItem {
   };
 }
 
+// In-memory cache keyed by normalized city + query (reduces repeat Nominatim requests)
+const queryCache = new Map<string, GeocodedPlace[]>();
+const inFlightQueries = new Map<string, Promise<GeocodedPlace[]>>();
+
+export function clearGeocodingCache() {
+  queryCache.clear();
+  inFlightQueries.clear();
+}
+
 function buildCityViewbox(cityKey: CityKey): string {
   const city = CITIES[cityKey] || CITIES.blr;
+  const meta = getCityGeocodingMeta(cityKey);
   const [lat, lng] = city.center;
-  const deltaLat = 0.45;
-  const deltaLng = 0.45;
   // left, top, right, bottom
-  return `${(lng - deltaLng).toFixed(4)},${(lat + deltaLat).toFixed(4)},${(lng + deltaLng).toFixed(4)},${(lat - deltaLat).toFixed(4)}`;
+  return `${(lng - meta.viewboxDeltaLng).toFixed(4)},${(lat + meta.viewboxDeltaLat).toFixed(4)},${(lng + meta.viewboxDeltaLng).toFixed(4)},${(lat - meta.viewboxDeltaLat).toFixed(4)}`;
 }
 
 function formatPrimaryName(item: NominatimItem): string {
@@ -76,8 +102,103 @@ function formatSecondaryAddress(item: NominatimItem, primaryName: string): strin
 }
 
 /**
- * Search real offices, addresses, and business parks using OpenStreetMap Nominatim.
- * Free, zero-API-key geocoding aligned with the app's OpenStreetMap basemap and OSRM routing.
+ * Pure filter/prioritizer for raw Nominatim results scoped to the selected metro city.
+ * Rejects invalid coordinates, excludes distant wrong-city results, and sorts nearby
+ * alias matches ahead of outer metropolitan areas.
+ */
+export function filterAndRankGeocodedItems(
+  items: NominatimItem[],
+  cityKey: CityKey,
+  query: string
+): GeocodedPlace[] {
+  if (!Array.isArray(items)) return [];
+  const city = CITIES[cityKey] || CITIES.blr;
+  const meta = getCityGeocodingMeta(cityKey);
+  const [centerLat, centerLng] = city.center;
+  const qLower = query.trim().toLowerCase();
+
+  const seenKeys = new Set<string>();
+  const validPlaces: GeocodedPlace[] = [];
+
+  for (const item of items) {
+    const lat = Number.parseFloat(item?.lat);
+    const lng = Number.parseFloat(item?.lon);
+    if (!isValidLatLng(lat, lng)) continue;
+    if (!isWithinCityRadius(lat, lng, centerLat, centerLng, meta.maxRadiusKm)) {
+      continue;
+    }
+
+    const primary = formatPrimaryName(item);
+    if (!primary) continue;
+    const secondary = formatSecondaryAddress(item, primary) || meta.searchHint;
+
+    // Deduplicate identical names at practically the same coordinate
+    const dedupKey = `${primary.toLowerCase()}_${lat.toFixed(3)}_${lng.toFixed(3)}`;
+    if (seenKeys.has(dedupKey)) continue;
+    seenKeys.add(dedupKey);
+
+    const distKm = haversineKm(lat, lng, centerLat, centerLng);
+    validPlaces.push({
+      id: `nom_${item.place_id}`,
+      name: primary,
+      secondaryAddress: secondary,
+      lat,
+      lng,
+      source: 'nominatim',
+      distanceFromCityCenterKm: distKm,
+    });
+  }
+
+  validPlaces.sort((a, b) => {
+    const aExact = a.name.toLowerCase().includes(qLower) ? 1 : 0;
+    const bExact = b.name.toLowerCase().includes(qLower) ? 1 : 0;
+    if (aExact !== bExact) return bExact - aExact;
+
+    const aAliasMatch = meta.aliases.some((alias) =>
+      a.secondaryAddress.toLowerCase().includes(alias)
+    )
+      ? 1
+      : 0;
+    const bAliasMatch = meta.aliases.some((alias) =>
+      b.secondaryAddress.toLowerCase().includes(alias)
+    )
+      ? 1
+      : 0;
+    if (aAliasMatch !== bAliasMatch) return bAliasMatch - aAliasMatch;
+
+    return (a.distanceFromCityCenterKm ?? 999) - (b.distanceFromCityCenterKm ?? 999);
+  });
+
+  return validPlaces.slice(0, 6);
+}
+
+/**
+ * Friendly user-facing error message for geocoding failures.
+ */
+export function getGeocodingErrorMessage(err: unknown): string {
+  if (err instanceof GeocodingError) {
+    switch (err.code) {
+      case 'rate_limited':
+        return 'Search is temporarily rate-limited. Wait a moment and retry, choose a business hub below, or place a pin on the map.';
+      case 'timeout':
+        return 'Address search timed out. Retry search, choose a business hub below, or place a pin on the map.';
+      case 'invalid_response':
+        return 'Received an unexpected search response. Choose a business hub below or place a pin on the map.';
+      case 'network':
+      default:
+        return 'Unable to reach address search. Check your connection, choose a business hub below, or place a pin on the map.';
+    }
+  }
+  return 'Address search is temporarily unavailable. Pick a business hub below or place a pin on the map.';
+}
+
+/**
+ * Explicit search-on-submit workplace lookup using OpenStreetMap Nominatim.
+ *
+ * IMPORTANT usage policy compliance:
+ * Public Nominatim (`nominatim.openstreetmap.org`) prohibits live keystroke
+ * autocomplete. Call this ONLY on explicit user submit (Enter key or Search button).
+ * For live typing responsiveness, filter the local verified business hubs list.
  */
 export async function searchWorkplaces(
   query: string,
@@ -87,68 +208,108 @@ export async function searchWorkplaces(
   const trimmed = query.trim();
   if (trimmed.length < 2) return [];
 
-  const city = CITIES[cityKey] || CITIES.blr;
-  const cityHint = cityKey === 'bom' ? 'Mumbai' : city.name;
+  if (signal?.aborted) {
+    const abortErr = new Error('Search aborted');
+    abortErr.name = 'AbortError';
+    throw abortErr;
+  }
+
+  const meta = getCityGeocodingMeta(cityKey);
+  const cacheKey = `${cityKey}:${trimmed.toLowerCase()}`;
+
+  // 1. Serve cached result for identical city + query
+  const cached = queryCache.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
+
+  // 2. Deduplicate identical in-flight query
+  const existing = inFlightQueries.get(cacheKey);
+  if (existing) {
+    return existing;
+  }
+
   const viewbox = buildCityViewbox(cityKey);
+  const qLower = trimmed.toLowerCase();
+  const alreadyMentionsCity = meta.aliases.some((alias) => qLower.includes(alias));
+  const fullQuery = alreadyMentionsCity ? trimmed : `${trimmed}, ${meta.searchHint}`;
 
   const params = new URLSearchParams({
     format: 'json',
     addressdetails: '1',
-    limit: '6',
+    limit: '8',
     countrycodes: 'in',
     viewbox,
-    bounded: '0',
-    q: `${trimmed}, ${cityHint}`,
+    bounded: '1',
+    q: fullQuery,
   });
 
   const controller = new AbortController();
-  const timeoutId = window.setTimeout(() => controller.abort(), 7000);
+  let timedOut = false;
+  const timeoutId = globalThis.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 7000);
   const onExternalAbort = () => controller.abort();
-  signal?.addEventListener('abort', onExternalAbort);
+  signal?.addEventListener('abort', onExternalAbort, { once: true });
 
-  try {
-    const res = await fetch(`https://nominatim.openstreetmap.org/search?${params.toString()}`, {
-      signal: controller.signal,
-      headers: {
-        Accept: 'application/json',
-      },
-    });
-
-    if (!res.ok) {
-      throw new Error(`Search service responded with status ${res.status}`);
-    }
-
-    const items: NominatimItem[] = await res.json();
-    if (!Array.isArray(items)) return [];
-
-    return items
-      .filter((item) => item.lat && item.lon)
-      .map((item) => {
-        const primary = formatPrimaryName(item);
-        return {
-          id: `nom_${item.place_id}`,
-          name: primary,
-          secondaryAddress: formatSecondaryAddress(item, primary) || cityHint,
-          lat: parseFloat(item.lat),
-          lng: parseFloat(item.lon),
-          source: 'nominatim' as const,
-        };
+  const flight = (async () => {
+    try {
+      const res = await fetch(`https://nominatim.openstreetmap.org/search?${params.toString()}`, {
+        signal: controller.signal,
+        headers: {
+          Accept: 'application/json',
+        },
       });
-  } finally {
-    window.clearTimeout(timeoutId);
-    signal?.removeEventListener('abort', onExternalAbort);
-  }
+
+      if (res.status === 429) {
+        throw new GeocodingError('rate_limited', 'Nominatim HTTP 429 rate limited');
+      }
+      if (!res.ok) {
+        throw new GeocodingError('network', `Search service responded with status ${res.status}`);
+      }
+
+      const items = await res.json();
+      if (!Array.isArray(items)) {
+        throw new GeocodingError('invalid_response', 'Invalid geocoding payload');
+      }
+
+      const ranked = filterAndRankGeocodedItems(items, cityKey, trimmed);
+      queryCache.set(cacheKey, ranked);
+      return ranked;
+    } catch (err: any) {
+      if (err instanceof GeocodingError) throw err;
+      if (signal?.aborted) {
+        const abortErr = new Error('Search aborted');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+      if (timedOut) {
+        throw new GeocodingError('timeout', 'Geocoding request timed out');
+      }
+      throw new GeocodingError('network', err?.message || 'Network error');
+    } finally {
+      globalThis.clearTimeout(timeoutId);
+      signal?.removeEventListener('abort', onExternalAbort);
+    }
+  })();
+
+  inFlightQueries.set(cacheKey, flight);
+  flight.finally(() => inFlightQueries.delete(cacheKey));
+  return flight;
 }
 
 /**
  * Reverse-geocode coordinates placed manually on the map using OpenStreetMap Nominatim.
- * Returns null gracefully when unavailable so callers can fall back to exact coordinates.
+ * Validates coordinates and returns null gracefully on error so exact coordinates can be used.
  */
 export async function reverseGeocodeLocation(
   lat: number,
   lng: number,
   signal?: AbortSignal
 ): Promise<{ name: string; secondaryAddress: string } | null> {
+  if (!isValidLatLng(lat, lng)) return null;
+
   const params = new URLSearchParams({
     format: 'json',
     addressdetails: '1',
@@ -158,9 +319,9 @@ export async function reverseGeocodeLocation(
   });
 
   const controller = new AbortController();
-  const timeoutId = window.setTimeout(() => controller.abort(), 5500);
+  const timeoutId = globalThis.setTimeout(() => controller.abort(), 5500);
   const onExternalAbort = () => controller.abort();
-  signal?.addEventListener('abort', onExternalAbort);
+  signal?.addEventListener('abort', onExternalAbort, { once: true });
 
   try {
     const res = await fetch(`https://nominatim.openstreetmap.org/reverse?${params.toString()}`, {
@@ -183,7 +344,7 @@ export async function reverseGeocodeLocation(
   } catch {
     return null;
   } finally {
-    window.clearTimeout(timeoutId);
+    globalThis.clearTimeout(timeoutId);
     signal?.removeEventListener('abort', onExternalAbort);
   }
 }

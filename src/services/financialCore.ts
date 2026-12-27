@@ -5,6 +5,7 @@ import {
   ScoredNeighbourhood,
 } from '../types';
 import { RouteInfo } from './routingService';
+import { estimateModeledCommuteFromRoadKm } from './commuteCalculator';
 
 export interface OverrideValidationResult {
   valid: boolean;
@@ -354,10 +355,47 @@ export function formatDisplayPts(pts: number | null | undefined, fallback = 'Una
 
 export function formatRecoveryMonths(
   months: number | null | undefined,
-  fallback = 'No payback'
+  options:
+    | string
+    | {
+        nonRefundableCost?: number | null;
+        long?: boolean;
+        ascii?: boolean;
+        unavailableLabel?: string;
+        noRecoveryLabel?: string;
+      } = 'No recovery through additional savings'
 ): string {
-  if (months === null || months === undefined || !Number.isFinite(months)) return fallback;
-  return `~${months} mo`;
+  const opts =
+    typeof options === 'string'
+      ? { noRecoveryLabel: options }
+      : options;
+  const zeroLabel = opts.ascii ? 'Rs. 0 to recover' : '₹0 to recover';
+  const noRecoveryLabel =
+    opts.noRecoveryLabel ?? 'No recovery through additional savings';
+  const unavailableLabel = opts.unavailableLabel ?? 'Unavailable';
+
+  if (
+    opts.nonRefundableCost !== undefined &&
+    opts.nonRefundableCost !== null &&
+    Number.isFinite(opts.nonRefundableCost) &&
+    opts.nonRefundableCost === 0
+  ) {
+    return zeroLabel;
+  }
+  if (months === 0 && (opts.nonRefundableCost === undefined || opts.nonRefundableCost === null)) {
+    return zeroLabel;
+  }
+  if (months === null || months === undefined || !Number.isFinite(months)) {
+    if (
+      opts.nonRefundableCost !== undefined &&
+      opts.nonRefundableCost !== null &&
+      opts.nonRefundableCost > 0
+    ) {
+      return noRecoveryLabel;
+    }
+    return opts.nonRefundableCost === undefined ? noRecoveryLabel : unavailableLabel;
+  }
+  return opts.long ? `~${months} months` : `~${months} mo`;
 }
 
 /**
@@ -442,17 +480,18 @@ export function resolveCommuteMetrics(
     };
   }
 
-  // Fallback 3: Consistent modeled corridor estimate
+  // Fallback 3: Consistent modeled corridor estimate (shared single source of truth)
+  const modeled = estimateModeledCommuteFromRoadKm(fallbackRoadKm);
   const baselineMin =
     typeof area.baselineMin === 'number' && Number.isFinite(area.baselineMin)
       ? area.baselineMin
-      : Math.max(10, Math.round(fallbackRoadKm * 2.2));
+      : modeled.baselineMin;
   const peakMin =
     typeof area.peakMin === 'number' && Number.isFinite(area.peakMin)
       ? area.peakMin
       : typeof area.drivingMin === 'number' && Number.isFinite(area.drivingMin)
       ? area.drivingMin
-      : Math.round(baselineMin * 1.55);
+      : modeled.peakMin;
   const effectiveMin =
     typeof peakMin === 'number' && Number.isFinite(peakMin)
       ? peakMin
