@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { CityKey, MapLayersState, RelocationState, ScoredNeighbourhood, WorkplaceHub } from './types';
 import {
   CITIES,
@@ -7,6 +7,7 @@ import {
   generateJourneyId,
   calculateNeighbourhoods,
   getChosenNeighbourhood,
+  evaluateRelocationVerdict,
 } from './data/relocationData';
 import {
   computeRelocationFinancials,
@@ -14,7 +15,6 @@ import {
 } from './services/financialEngine';
 import { resolveAuthoritativeSalary } from './services/salaryCalculator';
 import { RouteInfo, getDrivingRoute } from './services/routingService';
-import { makeWorkplaceRouteScopeKey } from './services/mapUtils';
 import {
   applyStateUpdateWithInvalidation,
   readCompareSelection,
@@ -105,11 +105,8 @@ export default function App() {
   // Candidate workplace for Phase 2 selection before user confirmation
   const [candidateWp, setCandidateWp] = useState<WorkplaceHub | null>(null);
 
-  // In-memory route dictionary for OSRM driving routes (scoped to active city+workplace)
+  // In-memory route dictionary for OSRM driving routes
   const [routeMap, setRouteMap] = useState<Map<string, RouteInfo>>(new Map());
-  const routeMapRef = useRef(routeMap);
-  routeMapRef.current = routeMap;
-  const activeRouteScopeRef = useRef<string>('');
 
   // Save state to localStorage on state changes
   useEffect(() => {
@@ -273,77 +270,45 @@ export default function App() {
   };
 
   const handleRouteLoaded = (areaName: string, route: RouteInfo) => {
-    const wp = state.wp;
-    if (!wp) return;
-    const expectedScope = makeWorkplaceRouteScopeKey(state.city, wp.lat, wp.lng);
-    if (activeRouteScopeRef.current && activeRouteScopeRef.current !== expectedScope) {
-      return;
-    }
     setRouteMap((prev) => {
-      const existing = prev.get(areaName);
-      // Never overwrite a valid OSRM route with a fallback result
-      if (existing && !existing.isFallback && route.isFallback) {
-        return prev;
-      }
       const next = new Map(prev);
       next.set(areaName, route);
       return next;
     });
   };
 
-  // Clear stale routes & prefetch OSRM driving routes cleanly whenever city or workplace changes
+  // Prefetch OSRM driving routes when workplace is available
   useEffect(() => {
     const currentWp = state.wp;
-    if (!currentWp) {
-      activeRouteScopeRef.current = '';
-      setRouteMap(new Map());
-      return;
-    }
-
-    const nextScope = makeWorkplaceRouteScopeKey(state.city, currentWp.lat, currentWp.lng);
-    if (activeRouteScopeRef.current !== nextScope) {
-      activeRouteScopeRef.current = nextScope;
-      setRouteMap(new Map());
-    }
-
+    if (!currentWp) return;
     const cityData = CITIES[state.city] || CITIES.blr;
     const areas = cityData.areas;
-    const abortController = new AbortController();
     let isCancelled = false;
 
     const prefetch = async () => {
       for (const area of areas) {
-        if (isCancelled || activeRouteScopeRef.current !== nextScope) break;
-        const cached = routeMapRef.current.get(area[0]);
-        if (cached && !cached.isFallback) continue;
-        try {
-          const route = await getDrivingRoute(
-            currentWp.lng,
-            currentWp.lat,
-            area[2],
-            area[1],
-            { signal: abortController.signal }
-          );
-          if (isCancelled || activeRouteScopeRef.current !== nextScope) break;
-          if (!route.isFallback) {
-            setRouteMap((prev) => {
-              const next = new Map(prev);
-              next.set(area[0], route);
-              return next;
-            });
-          }
-          await new Promise((r) => setTimeout(r, 180));
-        } catch {
-          // Ignore aborted/failed prefetch cleanly; user can still trigger active route fetch
+        if (isCancelled) break;
+        if (!routeMap.has(area[0])) {
+          try {
+            const route = await getDrivingRoute(
+              currentWp.lng,
+              currentWp.lat,
+              area[2],
+              area[1]
+            );
+            if (!isCancelled) {
+              setRouteMap((prev) => new Map(prev).set(area[0], route));
+            }
+            await new Promise((r) => setTimeout(r, 220));
+          } catch (e) {}
         }
       }
     };
 
-    void prefetch();
+    prefetch();
 
     return () => {
       isCancelled = true;
-      abortController.abort();
     };
   }, [state.wp?.lat, state.wp?.lng, state.city]);
 
@@ -401,7 +366,12 @@ export default function App() {
   }, [state, chosenNeighbourhood, routeMap]);
 
   const movingCosts = financials.effective.movingCosts;
-  const verdict = financials.verdict;
+  const verdict = useMemo(() => {
+    return (
+      financials.verdict ??
+      evaluateRelocationVerdict(state.city, chosenNeighbourhood, state, movingCosts)
+    );
+  }, [financials.verdict, state, chosenNeighbourhood, movingCosts]);
 
   // Standard Wireframe Screen Props passed to each screen
   const screenProps: WireframeScreenProps = {
@@ -472,19 +442,9 @@ export default function App() {
       case 9:
         return <Screen09FinancialAnalysis {...screenProps} />;
       case 10:
-        return (
-          <Screen10WhatIfScenarios
-            key={`s10-${state.journeyId || 'new'}-${state.savedPlanId || 'draft'}`}
-            {...screenProps}
-          />
-        );
+        return <Screen10WhatIfScenarios {...screenProps} />;
       case 11:
-        return (
-          <Screen11BlueprintReport
-            key={`s11-${state.journeyId || 'new'}-${state.savedPlanId || 'draft'}`}
-            {...screenProps}
-          />
-        );
+        return <Screen11BlueprintReport {...screenProps} />;
       case 12:
         return <Screen12SavedPlans {...screenProps} />;
       case 13:

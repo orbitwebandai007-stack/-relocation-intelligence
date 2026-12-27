@@ -42,12 +42,6 @@ import {
   sanitizeExpenseOverrides,
   sanitizeMovingOverrides,
 } from '../services/financialCore';
-import { calculateSimpleSavingsProjection } from '../services/projectionCalculator';
-import {
-  EvaluatedRelocationVerdict,
-  VERDICT_MODEL_VERSION,
-  calculateRelocationVerdict,
-} from '../services/verdictCalculator';
 import {
   BASE_RENT_BENCHMARKS,
   BENCHMARK_LAST_REVIEWED,
@@ -505,9 +499,6 @@ export const createFreshJourney = (
     utilityDepositOverride: undefined,
     travelTransitOverride: undefined,
     availableSavings: undefined,
-    emergencyBufferPreference: { mode: 'none' },
-    verdictModelVersion: VERDICT_MODEL_VERSION,
-    legacyVerdictSnapshot: null,
     investmentReturnRate: undefined,
     appliedScenario: null,
     scenarioInvalidatedNotice: null,
@@ -711,12 +702,16 @@ export function evaluateRelocationVerdict(
   chosenArea: ScoredNeighbourhood,
   state: RelocationState,
   movingCosts: MovingCostBreakdown
-): EvaluatedRelocationVerdict {
+): RelocationVerdict {
   const cityData = CITIES[destCity] || CITIES.blr;
+  const targetSavings = getTarget(state);
+
+  // 1. Financial Baseline & Destination Financials (honor Step 08 appliedScenario, else Step 07 overrides)
   const currentSal = state.currentSal ?? 0;
   const currentExpenses = state.currentExpenses ?? 0;
   const commitments = state.com ?? 0;
-  const applied = state.appliedScenario ?? null;
+
+  const applied = state.appliedScenario;
   const activeWp = state.wp || {
     name: cityData.hubs[0][0],
     lat: cityData.hubs[0][1],
@@ -732,17 +727,15 @@ export function evaluateRelocationVerdict(
   );
   const resolvedSalary = resolveAuthoritativeSalary(state);
   const destSal = resolvedSalary.authoritativeMonthlyTakeHome;
-  const effectiveBreakdown: ExpenseBreakdown = applied
-    ? {
-        ...overrideEst.e,
-        rent: applied.adjustedRent,
-        trans: applied.adjustedCommute,
-        util: applied.adjustedUtilities,
-        food: applied.adjustedFood !== undefined ? applied.adjustedFood : overrideEst.e.food,
-        net: applied.adjustedInternet !== undefined ? applied.adjustedInternet : overrideEst.e.net,
-      }
-    : overrideEst.e;
+  const destRent = applied ? applied.adjustedRent : overrideEst.e.rent;
+  const destFood =
+    applied && applied.adjustedFood !== undefined
+      ? applied.adjustedFood
+      : overrideEst.e.food;
+  const destTrans = applied ? applied.adjustedCommute : overrideEst.e.trans;
+  const destUtil = applied ? applied.adjustedUtilities : overrideEst.e.util;
   const destExpenses = applied ? applied.adjustedMonthlyExpenses : overrideEst.tot;
+
   const effectiveNonRecoverable = applied
     ? applied.adjustedNonRecoverableCost
     : movingCosts.totalNonRecoverableCost;
@@ -763,38 +756,224 @@ export function evaluateRelocationVerdict(
     totalUpfrontCashOverride: effectiveDay1Cash,
   });
 
-  const { officeDaysPerWeek } = resolveOfficeAttendance(state);
-  const effectiveOfficeDays = applied ? applied.officeDays : officeDaysPerWeek;
-  const isFullyRemote = effectiveOfficeDays === 0;
-  const resolvedCommute = resolveCommuteMetrics(chosenArea, state.resolvedRoute);
+  const {
+    currentSavings,
+    projectedSavings: destSavings,
+    additionalMonthlySavings: savingsDeltaMonthly,
+    annualSavingsDiff: netAnnualRelocationGain,
+    currentSavingsRate,
+    projectedSavingsRate: destSavingsRate,
+    economicRecoveryMonths: economicPaybackMonths,
+    liquidityRecoveryMonths: liquidityPaybackMonths,
+  } = core;
 
-  return calculateRelocationVerdict({
-    originCity: (state.from || '').trim() || 'Current city',
-    destCityName: cityData.name,
-    neighbourhoodName: chosenArea.a[0],
-    workplaceName: activeWp.name,
-    core,
-    expenseBreakdown: effectiveBreakdown,
-    movingCosts,
-    commute: {
-      effectiveMin: Number.isFinite(resolvedCommute.effectiveMin)
-        ? resolvedCommute.effectiveMin
-        : null,
-      roadKm: Number.isFinite(resolvedCommute.roadKm) ? resolvedCommute.roadKm : null,
-      isFullyRemote,
-      durationApplicable: !isFullyRemote,
-      isModeledFallback: resolvedCommute.isModeledFallback,
-      maxAcceptableCommute: state.maxc ?? 45,
+  // Preserve existing rounded-integer classification boundary behavior without altering thresholds
+  const destSavingsRateThreshold =
+    destSavingsRate !== null ? Math.round(destSavingsRate) : null;
+  const destSavingsRateLabel = formatDisplayRate(destSavingsRate);
+
+  // 3. Dual Payback Period Status Text
+  const paybackStatusText =
+    savingsDeltaMonthly > 0 && economicPaybackMonths !== null && liquidityPaybackMonths !== null
+      ? `Non-refundable moving cost (${formatINR(
+          effectiveNonRecoverable
+        )}) recouped in ${economicPaybackMonths} mo; full Day-1 cash (${formatINR(
+          effectiveDay1Cash
+        )}) recovered in ${liquidityPaybackMonths} mo.`
+      : 'Relocation does not achieve financial payback under this scenario: additional monthly savings are non-positive compared to your current city baseline.';
+
+  // 4. Financial Safety & Emergency Reserves
+  // Essential monthly baseline = Rent + 75% Food + Commute + Utilities
+  const essentialMonthlyExpenses =
+    destRent + Math.round(destFood * 0.75) + destTrans + destUtil;
+  const emergencyFund3Months = essentialMonthlyExpenses * 3;
+  const emergencyFund6Months = essentialMonthlyExpenses * 6;
+  const safeRelocationRunwayRequired =
+    effectiveDay1Cash + emergencyFund3Months;
+  const availableSavings = state.availableSavings || 0;
+  const readinessGap = Math.max(0, safeRelocationRunwayRequired - availableSavings);
+
+  // 5. Commute time (centralized fallback hierarchy matching all screens)
+  const resolvedCommute = resolveCommuteMetrics(chosenArea, state.resolvedRoute);
+  const travelMin = resolvedCommute.effectiveMin;
+
+  // --- PILLAR EVALUATION ---
+  // Pillar 1: Monthly Surplus Growth
+  let surplusPillar: VerdictPillar;
+  if (savingsDeltaMonthly >= 12000) {
+    surplusPillar = {
+      label: 'Monthly Surplus Growth',
+      status: 'pass',
+      metric: `+${formatINR(savingsDeltaMonthly)}/mo`,
+      detail: `Your disposable savings grow significantly from ${formatINR(currentSavings)}/mo to ${formatINR(destSavings)}/mo.`,
+    };
+  } else if (savingsDeltaMonthly >= 0) {
+    surplusPillar = {
+      label: 'Monthly Surplus Growth',
+      status: 'warning',
+      metric: `+${formatINR(savingsDeltaMonthly)}/mo`,
+      detail: `Surplus growth is modest. Relocation maintains savings parity with your current lifestyle.`,
+    };
+  } else {
+    surplusPillar = {
+      label: 'Monthly Surplus Growth',
+      status: 'fail',
+      metric: `${formatINR(savingsDeltaMonthly)}/mo`,
+      detail: `Relocating reduces your monthly savings by ${formatINR(Math.abs(savingsDeltaMonthly))}/mo due to higher local rent.`,
+    };
+  }
+
+  // Pillar 2: Savings Rate Health
+  let ratePillar: VerdictPillar;
+  if (destSavingsRateThreshold === null) {
+    ratePillar = {
+      label: 'Savings Rate Quality',
+      status: 'fail',
+      metric: 'Unavailable',
+      detail: 'Savings rate cannot be calculated because destination take-home income is zero or missing.',
+    };
+  } else if (destSavingsRateThreshold >= 28) {
+    ratePillar = {
+      label: 'Savings Rate Quality',
+      status: 'pass',
+      metric: `${destSavingsRateLabel} net`,
+      detail: `Outstanding wealth retention; comfortably exceeds the 20% financial independence benchmark.`,
+    };
+  } else if (destSavingsRateThreshold >= 18) {
+    ratePillar = {
+      label: 'Savings Rate Quality',
+      status: 'warning',
+      metric: `${destSavingsRateLabel} net`,
+      detail: `Healthy savings cushion, slightly below high-savings potential due to fixed living allocations.`,
+    };
+  } else {
+    ratePillar = {
+      label: 'Savings Rate Quality',
+      status: 'fail',
+      metric: `${destSavingsRateLabel} net`,
+      detail: `Tight liquidity cushion; living expenses consume over 82% of your take-home pay.`,
+    };
+  }
+
+  // Pillar 3: Capital Payback Feasibility (Distinguishing Economic vs Liquidity)
+  let liquidityPillar: VerdictPillar;
+  if (savingsDeltaMonthly <= 0) {
+    liquidityPillar = {
+      label: 'Capital Payback Feasibility',
+      status: 'fail',
+      metric: 'No Payback',
+      detail: `Additional monthly savings are non-positive. Non-refundable moving costs (${formatINR(effectiveNonRecoverable)}) cannot be recovered.`,
+    };
+  } else if (economicPaybackMonths !== null && economicPaybackMonths <= 6) {
+    liquidityPillar = {
+      label: 'Capital Payback Feasibility',
+      status: 'pass',
+      metric: `${economicPaybackMonths} mo (Economic)`,
+      detail: `Non-refundable costs (${formatINR(effectiveNonRecoverable)}) recouped in ${economicPaybackMonths} mo; Day-1 cash (${formatINR(effectiveDay1Cash)}) recovered in ${liquidityPaybackMonths} mo.`,
+    };
+  } else if (economicPaybackMonths !== null && economicPaybackMonths <= 14) {
+    liquidityPillar = {
+      label: 'Capital Payback Feasibility',
+      status: 'warning',
+      metric: `${economicPaybackMonths} mo (Economic)`,
+      detail: `Recouping non-refundable costs requires ${economicPaybackMonths} mo; recovering total Day-1 cash outlay takes ${liquidityPaybackMonths} mo of surplus.`,
+    };
+  } else {
+    liquidityPillar = {
+      label: 'Capital Payback Feasibility',
+      status: 'fail',
+      metric: `${economicPaybackMonths} mo (Economic)`,
+      detail: `High upfront capital friction (${economicPaybackMonths} mo to recover non-refundable fees, ${liquidityPaybackMonths} mo for full cash lock).`,
+    };
+  }
+
+  // Pillar 4: Daily Commute Velocity
+  let commutePillar: VerdictPillar;
+  if (travelMin <= state.maxc) {
+    commutePillar = {
+      label: 'Daily Commute Reality',
+      status: 'pass',
+      metric: `${travelMin} min peak`,
+      detail: `Well within your ${state.maxc} min threshold. Minimal fatigue and peak congestion exposure.`,
+    };
+  } else if (travelMin <= state.maxc + 15) {
+    commutePillar = {
+      label: 'Daily Commute Reality',
+      status: 'warning',
+      metric: `${travelMin} min peak`,
+      detail: `Borderline commute overhead (${travelMin} min peak). Monsoon rain or bottlenecks may push travel to 55+ min.`,
+    };
+  } else {
+    commutePillar = {
+      label: 'Daily Commute Reality',
+      status: 'fail',
+      metric: `${travelMin} min peak`,
+      detail: `Heavy transit penalty (${travelMin} min peak drive) exceeding your acceptable comfort radius.`,
+    };
+  }
+
+  // --- OVERALL SYNTHESIS ---
+  const passCount = [surplusPillar, ratePillar, liquidityPillar, commutePillar].filter(
+    (p) => p.status === 'pass'
+  ).length;
+  const failCount = [surplusPillar, ratePillar, liquidityPillar, commutePillar].filter(
+    (p) => p.status === 'fail'
+  ).length;
+
+  let status: RelocationVerdict['status'];
+  let badgeLabel: string;
+  let headline: string;
+  let rationale: string;
+
+  if (destSavings < 0 || failCount >= 2 || savingsDeltaMonthly < -5000) {
+    status = 'high_financial_risk';
+    badgeLabel = 'Financially challenging';
+    headline = 'Relocation reduces your monthly savings or creates a shortfall';
+    rationale = `Moving to ${chosenArea.a[0]}, ${cityData.name} leaves estimated monthly savings of ${formatINR(destSavings)}/mo (${savingsDeltaMonthly >= 0 ? `+${formatINR(savingsDeltaMonthly)}` : formatINR(savingsDeltaMonthly)} vs. ${state.from}). Consider negotiating a higher offer or evaluating a lower-cost neighbourhood.`;
+  } else if (passCount >= 3 && failCount === 0) {
+    status = 'highly_favourable';
+    badgeLabel = 'Financially favourable';
+    headline = `Moving to ${cityData.name} adds an estimated ${formatINR(Math.max(0, savingsDeltaMonthly))} to your monthly savings.`;
+    rationale = `Even after accounting for rent and everyday living costs in ${chosenArea.a[0]}, your monthly savings grow to ${formatINR(destSavings)} (${destSavingsRateLabel} savings rate) with an estimated ${travelMin}-minute commute. Non-refundable relocation costs (${formatINR(effectiveNonRecoverable)}) are recovered in ~${economicPaybackMonths} months.`;
+  } else if (commutePillar.status === 'fail' && surplusPillar.status === 'pass') {
+    status = 'favourable_tradeoffs';
+    badgeLabel = 'Balanced outcome';
+    headline = 'Strong monthly savings gain with longer daily commute trade-offs';
+    rationale = `Financially, your monthly savings increase by ${formatINR(savingsDeltaMonthly)}/mo (${formatINR(netAnnualRelocationGain)}/yr est.). However, the ~${travelMin}-minute one-way commute exceeds your ${state.maxc}-minute preference.`;
+  } else {
+    status = 'marginal_gain';
+    badgeLabel = 'Balanced outcome';
+    headline = 'Moderate financial outcome requiring careful upfront budgeting';
+    rationale = `Monthly savings change by ${savingsDeltaMonthly >= 0 ? `+${formatINR(savingsDeltaMonthly)}` : formatINR(savingsDeltaMonthly)}/mo. While cashflow remains positive, the ${movingCosts.depositMonths}-month deposit and setup fees require ${formatINR(effectiveDay1Cash)} upfront.`;
+  }
+
+  return {
+    status,
+    badgeLabel,
+    headline,
+    rationale,
+    pillars: {
+      surplus: surplusPillar,
+      savingsRate: ratePillar,
+      liquidity: liquidityPillar,
+      commute: commutePillar,
     },
-    availableFunds: state.availableSavings,
-    bufferPreference: state.emergencyBufferPreference,
-    salaryIsEstimated: !resolvedSalary.isUserProvided,
-    hasManualExpenseOverrides: Object.values(state.ov || {}).some(
-      (v) => v !== undefined && Number.isFinite(v)
-    ),
-    hasAppliedScenario: Boolean(applied),
-    appliedScenarioMonthlyDelta: applied?.monthlyDelta,
-  });
+    economicPaybackMonths,
+    liquidityPaybackMonths,
+    paybackStatusText,
+    paybackMonths: economicPaybackMonths,
+    netAnnualRelocationGain,
+    currentSavings,
+    destSavings,
+    savingsDeltaMonthly,
+    currentSavingsRate,
+    destSavingsRate,
+    essentialMonthlyExpenses,
+    emergencyFund3Months,
+    emergencyFund6Months,
+    safeRelocationRunwayRequired,
+    readinessGap,
+  };
 }
 
 /**
@@ -1157,8 +1336,8 @@ export const getChosenNeighbourhood = (
 
 /**
  * Wealth Projection Calculator:
- * Delegates to the centralised projection engine using effective annual-to-monthly
- * compounding, end-of-month contributions, and negative-balance preservation.
+ * Computes uninvested savings principal vs compounding investment returns
+ * Supports selectable annual return rates (e.g. 6% debt, 9% balanced, 12% equity index)
  */
 export function calculateWealthProjection(
   monthlySavings: number,
@@ -1169,10 +1348,29 @@ export function calculateWealthProjection(
   investmentReturns: number;
   totalWealth: number;
 } {
-  const res = calculateSimpleSavingsProjection(monthlySavings, months, annualReturnRate);
+  const safeMonthlySavings = Math.max(0, monthlySavings);
+  const uninvestedPrincipal = safeMonthlySavings * months;
+
+  if (annualReturnRate <= 0) {
+    return {
+      uninvestedPrincipal,
+      investmentReturns: 0,
+      totalWealth: uninvestedPrincipal,
+    };
+  }
+
+  const monthlyRate = annualReturnRate / 100 / 12;
+  // SIP Future Value formula: P * [((1 + r)^n - 1) / r] * (1 + r)
+  const totalWealth = Math.round(
+    safeMonthlySavings *
+      ((Math.pow(1 + monthlyRate, months) - 1) / monthlyRate) *
+      (1 + monthlyRate)
+  );
+  const investmentReturns = Math.max(0, totalWealth - uninvestedPrincipal);
+
   return {
-    uninvestedPrincipal: Math.round(res.uninvestedPrincipal),
-    investmentReturns: Math.round(res.investmentReturns),
-    totalWealth: Math.round(res.totalWealth),
+    uninvestedPrincipal,
+    investmentReturns,
+    totalWealth,
   };
 }

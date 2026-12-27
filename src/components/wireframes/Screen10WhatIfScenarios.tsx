@@ -1,6 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
-  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
@@ -34,24 +33,11 @@ import {
   isInclusionRelevantProperty,
   normalizeAccommodationInclusions,
 } from '../../services/expenseCalculator';
-import {
-  DEFAULT_PROJECTION_ASSUMPTIONS,
-  PROJECTION_MODEL_VERSION,
-  PROJECTION_RATE_LIMITS,
-  calculateCurrentCityProjection,
-  calculateMultiYearProjection,
-  getProjectionCalculationDisclosures,
-  isCurrentProjectionModel,
-  parseProjectionPercentInput,
-} from '../../services/projectionCalculator';
-import {
-  AppliedScenario,
-  PropertyType,
-  ScenarioOverrideDecisions,
-} from '../../types';
+import { AppliedScenario, PropertyType } from '../../types';
 
 type HousingMode = 'current' | 'alternative';
 
+const BASELINE_RENT_INCREASE_PCT = 5;
 const PRESET_RENT_INCREASES = [0, 5, 10, 15] as const;
 const RETURN_RATE_OPTIONS = [
   { value: 0, label: '0% (Cash)' },
@@ -104,6 +90,37 @@ function formatCompactINR(amount: number): string {
   return `${sign}₹${Math.round(abs)}`;
 }
 
+/**
+ * Month-by-month 36-month cumulative savings projection with actual annual lease
+ * renewal escalation in Year 2 and Year 3 and optional positive-balance compounding.
+ */
+function simulate36Months(
+  inHand: number,
+  commitments: number,
+  nonRentExpenses: number,
+  year1Rent: number,
+  annualRentIncreasePct: number,
+  annualReturnPct: number
+): number[] {
+  const r = Math.max(0, annualRentIncreasePct) / 100;
+  const monthlyRate =
+    annualReturnPct > 0 ? Math.pow(1 + annualReturnPct / 100, 1 / 12) - 1 : 0;
+
+  const series: number[] = [0];
+  let cumulative = 0;
+
+  for (let m = 1; m <= 36; m++) {
+    const yearIdx = Math.floor((m - 1) / 12); // 0 = Year 1, 1 = Year 2, 2 = Year 3
+    const rentForMonth = year1Rent * Math.pow(1 + r, yearIdx);
+    const monthlySavings = inHand - commitments - (nonRentExpenses + rentForMonth);
+    const growth = cumulative > 0 ? cumulative * monthlyRate : 0;
+    cumulative = cumulative + growth + monthlySavings;
+    series.push(Math.round(cumulative));
+  }
+
+  return series;
+}
+
 function getNiceScale(minVal: number, maxVal: number): {
   min: number;
   max: number;
@@ -144,6 +161,11 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
   chosenNeighbourhood,
 }) => {
   const currentCityData = CITIES[state.city] || CITIES.blr;
+  const activeWp = state.wp || {
+    name: currentCityData.hubs[0][0],
+    lat: currentCityData.hubs[0][1],
+    lng: currentCityData.hubs[0][2],
+  };
 
   const baselineFinancials = useMemo(
     () =>
@@ -164,23 +186,6 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
     baselineCommuteEstimate.isLegacyEstimate ||
     state.commuteModelVersion !== COMMUTE_MODEL_VERSION;
 
-  const baselineRentEsc =
-    state.annualRentIncreasePct !== undefined && Number.isFinite(state.annualRentIncreasePct)
-      ? state.annualRentIncreasePct
-      : DEFAULT_PROJECTION_ASSUMPTIONS.annualRentIncreasePct;
-  const baselineSalaryGrowth =
-    state.annualSalaryGrowthPct !== undefined && Number.isFinite(state.annualSalaryGrowthPct)
-      ? state.annualSalaryGrowthPct
-      : DEFAULT_PROJECTION_ASSUMPTIONS.annualSalaryGrowthPct;
-  const baselineNonRentInfl =
-    state.annualNonRentInflationPct !== undefined && Number.isFinite(state.annualNonRentInflationPct)
-      ? state.annualNonRentInflationPct
-      : DEFAULT_PROJECTION_ASSUMPTIONS.annualNonRentInflationPct;
-  const baselineReturnRate =
-    state.investmentReturnRate !== undefined && Number.isFinite(state.investmentReturnRate)
-      ? state.investmentReturnRate
-      : DEFAULT_PROJECTION_ASSUMPTIONS.annualInvestmentReturnPct;
-
   const baselineAccCategory = PROPERTIES[state.prop]?.[1] || 'alone';
   const isBaselineSolo = baselineAccCategory === 'alone';
   const alternativeProp: PropertyType = isBaselineSolo ? 's2' : 'b1';
@@ -199,12 +204,8 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
     ? 'shared accommodation'
     : 'independent 1 BHK';
 
-  const initialApplied = state.appliedScenario ?? null;
-  const hasLegacyAppliedProjection = Boolean(
-    initialApplied && !isCurrentProjectionModel(initialApplied.projectionModelVersion)
-  );
-
-  // Local control state (transient preview; never mutates baseline until Apply is clicked)
+  // Initialise controls from an already-applied scenario if one exists; otherwise Step 04 baseline
+  const initialApplied = state.appliedScenario;
   const [officeDays, setOfficeDays] = useState<number>(
     initialApplied?.officeDays ?? baselineOfficeDays
   );
@@ -212,160 +213,98 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
     const startDays = initialApplied?.officeDays ?? baselineOfficeDays;
     return ![0, 2, 3, 5].includes(startDays);
   });
+  // Explicit conflict resolution when a manual Step 07 transportation budget override exists
+  const [useCalculatedDespiteOverride, setUseCalculatedDespiteOverride] =
+    useState<boolean>(false);
   const [housingMode, setHousingMode] = useState<HousingMode>(
     initialApplied?.housingMode ?? 'current'
   );
-
-  // Explicit per-category override conflict decisions ('manual' = keep user override, 'calculated' = use model estimate)
-  const [overrideDecisions, setOverrideDecisions] = useState<ScenarioOverrideDecisions>(
-    () => ({
-      trans: initialApplied?.overrideDecisions?.trans ?? 'manual',
-      rent: initialApplied?.overrideDecisions?.rent ?? 'manual',
-      util: initialApplied?.overrideDecisions?.util ?? 'manual',
-      food: initialApplied?.overrideDecisions?.food ?? 'manual',
-      net: initialApplied?.overrideDecisions?.net ?? 'manual',
-    })
-  );
-
-  // Primary projection rate: annual rent escalation
   const [annualRentIncreasePct, setAnnualRentIncreasePct] = useState<number>(
-    initialApplied?.annualRentIncreasePct ?? baselineRentEsc
+    initialApplied?.annualRentIncreasePct ?? BASELINE_RENT_INCREASE_PCT
   );
   const [isCustomRentOpen, setIsCustomRentOpen] = useState<boolean>(() => {
-    const startVal = initialApplied?.annualRentIncreasePct ?? baselineRentEsc;
-    return !PRESET_RENT_INCREASES.includes(
-      startVal as (typeof PRESET_RENT_INCREASES)[number]
-    );
+    const startVal = initialApplied?.annualRentIncreasePct ?? BASELINE_RENT_INCREASE_PCT;
+    return !PRESET_RENT_INCREASES.includes(startVal as (typeof PRESET_RENT_INCREASES)[number]);
   });
   const [customRentText, setCustomRentText] = useState<string>(
-    String(initialApplied?.annualRentIncreasePct ?? baselineRentEsc)
+    String(initialApplied?.annualRentIncreasePct ?? 8)
   );
-  const [rentError, setRentError] = useState<string | null>(null);
-
-  // Advanced projection assumptions (collapsed by default)
-  const [advancedOpen, setAdvancedOpen] = useState<boolean>(false);
-  const [salaryGrowthPct, setSalaryGrowthPct] = useState<number>(
-    initialApplied?.annualSalaryGrowthPct ?? baselineSalaryGrowth
-  );
-  const [salaryGrowthText, setSalaryGrowthText] = useState<string>(
-    String(initialApplied?.annualSalaryGrowthPct ?? baselineSalaryGrowth)
-  );
-  const [salaryGrowthError, setSalaryGrowthError] = useState<string | null>(null);
-
-  const [nonRentInflationPct, setNonRentInflationPct] = useState<number>(
-    initialApplied?.annualNonRentInflationPct ?? baselineNonRentInfl
-  );
-  const [nonRentInflationText, setNonRentInflationText] = useState<string>(
-    String(initialApplied?.annualNonRentInflationPct ?? baselineNonRentInfl)
-  );
-  const [nonRentInflationError, setNonRentInflationError] = useState<string | null>(null);
-
   const [investmentReturnRate, setInvestmentReturnRate] = useState<number>(
-    initialApplied?.investmentReturnRate ?? baselineReturnRate
+    initialApplied?.investmentReturnRate ?? 0
   );
-  const [isCustomReturnOpen, setIsCustomReturnOpen] = useState<boolean>(() => {
-    const startVal = initialApplied?.investmentReturnRate ?? baselineReturnRate;
-    return !RETURN_RATE_OPTIONS.some((o) => o.value === startVal);
-  });
-  const [customReturnText, setCustomReturnText] = useState<string>(
-    String(initialApplied?.investmentReturnRate ?? baselineReturnRate)
-  );
-  const [returnError, setReturnError] = useState<string | null>(null);
-
-  const [methodologyOpen, setMethodologyOpen] = useState<boolean>(false);
+  const [assumptionsOpen, setAssumptionsOpen] = useState(false);
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
 
-  // Re-sync local controls cleanly when switching assessments or when appliedScenario is changed externally
-  const syncSignature = `${state.journeyId || ''}|${state.savedPlanId || ''}|${
-    state.appliedScenario?.appliedAt || 'none'
-  }`;
-  useEffect(() => {
-    const app = state.appliedScenario ?? null;
-    const nextDays = app?.officeDays ?? baselineOfficeDays;
-    const nextRent = app?.annualRentIncreasePct ?? baselineRentEsc;
-    const nextSalG = app?.annualSalaryGrowthPct ?? baselineSalaryGrowth;
-    const nextNri = app?.annualNonRentInflationPct ?? baselineNonRentInfl;
-    const nextRet = app?.investmentReturnRate ?? baselineReturnRate;
-
-    setOfficeDays(nextDays);
-    setShowCustomOfficeDays(![0, 2, 3, 5].includes(nextDays));
-    setHousingMode(app?.housingMode ?? 'current');
-    setOverrideDecisions({
-      trans: app?.overrideDecisions?.trans ?? 'manual',
-      rent: app?.overrideDecisions?.rent ?? 'manual',
-      util: app?.overrideDecisions?.util ?? 'manual',
-      food: app?.overrideDecisions?.food ?? 'manual',
-      net: app?.overrideDecisions?.net ?? 'manual',
-    });
-
-    setAnnualRentIncreasePct(nextRent);
-    setIsCustomRentOpen(
-      !PRESET_RENT_INCREASES.includes(nextRent as (typeof PRESET_RENT_INCREASES)[number])
-    );
-    setCustomRentText(String(nextRent));
-    setRentError(null);
-
-    setSalaryGrowthPct(nextSalG);
-    setSalaryGrowthText(String(nextSalG));
-    setSalaryGrowthError(null);
-
-    setNonRentInflationPct(nextNri);
-    setNonRentInflationText(String(nextNri));
-    setNonRentInflationError(null);
-
-    setInvestmentReturnRate(nextRet);
-    setIsCustomReturnOpen(!RETURN_RATE_OPTIONS.some((o) => o.value === nextRet));
-    setCustomReturnText(String(nextRet));
-    setReturnError(null);
-    setHoveredIdx(null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [syncSignature]);
-
-  // Baseline financial numbers (centralised exact match with Step 07)
+  // Baseline financial numbers (centralized exact match with Step 07)
   const inHand = baselineCore.projectedTakeHome;
   const commitments = baselineCore.commitments;
   const baseRent = baselineExpenseBreakdown.rent;
   const baseCommute = baselineExpenseBreakdown.trans;
   const baseUtilities = baselineExpenseBreakdown.util;
-  const baseFood = baselineExpenseBreakdown.food;
-  const baseNet = baselineExpenseBreakdown.net;
   const baseLivingExpenses = baselineCore.projectedLiving;
   const baselineMonthlySavings = baselineCore.projectedSavings;
+  const baselineSavingsRate = baselineCore.projectedSavingsRate;
 
-  // Detect explicit manual overrides (preserving ₹0 as a valid manual override!)
-  const hasManualRentOverride = state.ov?.rent !== undefined && Number.isFinite(state.ov.rent);
-  const hasManualUtilOverride = state.ov?.util !== undefined && Number.isFinite(state.ov.util);
-  const hasManualFoodOverride = state.ov?.food !== undefined && Number.isFinite(state.ov.food);
-  const hasManualNetOverride = state.ov?.net !== undefined && Number.isFinite(state.ov.net);
-  const hasManualTransOverride = baselineCommuteEstimate.isManualOverride;
+  // Origin-city baseline savings (for updated non-refundable recovery period, matching Step 07)
+  const originSavings = baselineCore.currentSavings;
 
-  // Calculated neighbourhood-specific alternative housing estimates (NEVER silently scaled from manual override!)
-  const benchmarkAltRent = useMemo(
-    () => Math.round(calculateRent(state.city, chosenNeighbourhood.a[3], alternativeProp)),
-    [state.city, chosenNeighbourhood.a, alternativeProp]
+  // Compute neighbourhood-specific alternative housing rent & utility delta
+  const benchmarkCurrentRent = calculateRent(
+    state.city,
+    chosenNeighbourhood.a[3],
+    state.prop
+  );
+  const benchmarkAltRent = calculateRent(
+    state.city,
+    chosenNeighbourhood.a[3],
+    alternativeProp
   );
 
+  // Scale proportionally if the user overrode rent in Step 07 so toggling stays realistic
+  const altRentEstimate = useMemo(() => {
+    if (state.ov?.rent !== undefined && benchmarkCurrentRent > 0) {
+      return Math.round(baseRent * (benchmarkAltRent / benchmarkCurrentRent));
+    }
+    return Math.round(benchmarkAltRent);
+  }, [state.ov?.rent, baseRent, benchmarkAltRent, benchmarkCurrentRent]);
+
+  // Shared Phase 2D inclusion-aware utility, food, and internet calculations
   const activeInclusions = useMemo(
     () => normalizeAccommodationInclusions(state.accommodationInclusions),
     [state.accommodationInclusions]
   );
   const altInclusionsApplicable = isInclusionRelevantProperty(alternativeProp);
-
+  const baseUtilCalc = useMemo(
+    () =>
+      calculateUtilitiesCost({
+        cityKey: state.city,
+        propType: state.prop,
+        utilitiesIncluded: activeInclusions.utilitiesIncluded,
+        separateUtilityBudget: activeInclusions.separateUtilityBudget,
+        inclusionsApplicable: isInclusionRelevantProperty(state.prop),
+        acMonthlyModifierOverride: currentCityData.acMonthlyModifier,
+      }),
+    [state.city, state.prop, activeInclusions, currentCityData.acMonthlyModifier]
+  );
   const altUtilCalc = useMemo(
     () =>
       calculateUtilitiesCost({
         cityKey: state.city,
         propType: alternativeProp,
         utilitiesIncluded: altInclusionsApplicable ? activeInclusions.utilitiesIncluded : false,
-        separateUtilityBudget: altInclusionsApplicable
-          ? activeInclusions.separateUtilityBudget
-          : undefined,
+        separateUtilityBudget: altInclusionsApplicable ? activeInclusions.separateUtilityBudget : undefined,
         inclusionsApplicable: altInclusionsApplicable,
         acMonthlyModifierOverride: currentCityData.acMonthlyModifier,
       }),
     [state.city, alternativeProp, altInclusionsApplicable, activeInclusions, currentCityData.acMonthlyModifier]
   );
+  const altUtilitiesEstimate =
+    state.ov?.util !== undefined
+      ? Math.max(0, baseUtilities + (altUtilCalc.amount - baseUtilCalc.amount))
+      : altUtilCalc.amount;
 
+  const baseFood = baselineExpenseBreakdown.food;
+  const baseNet = baselineExpenseBreakdown.net;
   const altFoodCalc = useMemo(
     () =>
       calculateFoodCost({
@@ -377,6 +316,8 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
       }),
     [state.food, state.life, altInclusionsApplicable, activeInclusions]
   );
+  const altFoodEstimate =
+    state.ov?.food !== undefined ? baseFood : altFoodCalc.amount;
 
   const altNetCalc = useMemo(
     () =>
@@ -387,36 +328,18 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
       }),
     [alternativeProp, altInclusionsApplicable, activeInclusions]
   );
+  const altNetEstimate =
+    state.ov?.net !== undefined ? baseNet : altNetCalc.amount;
 
-  // Conflict flags (only surface when the user actively shifts away from baseline)
+  // Active adjusted commute calculation via centralised commuteCalculator (no fixed 30/70 scaling!)
+  const hasManualTransOverride = baselineCommuteEstimate.isManualOverride;
   const hasOverrideAttendanceConflict =
     hasManualTransOverride && officeDays !== baselineOfficeDays;
-  const hasRentConflict = hasManualRentOverride && housingMode === 'alternative';
-  const hasUtilConflict = hasManualUtilOverride && housingMode === 'alternative';
-  const hasFoodConflict = hasManualFoodOverride && housingMode === 'alternative';
-  const hasNetConflict = hasManualNetOverride && housingMode === 'alternative';
-
-  const altRentEstimate =
-    hasRentConflict && overrideDecisions.rent !== 'calculated'
-      ? (state.ov!.rent as number)
-      : benchmarkAltRent;
-  const altUtilitiesEstimate =
-    hasUtilConflict && overrideDecisions.util !== 'calculated'
-      ? (state.ov!.util as number)
-      : altUtilCalc.amount;
-  const altFoodEstimate =
-    hasFoodConflict && overrideDecisions.food !== 'calculated'
-      ? (state.ov!.food as number)
-      : altFoodCalc.amount;
-  const altNetEstimate =
-    hasNetConflict && overrideDecisions.net !== 'calculated'
-      ? (state.ov!.net as number)
-      : altNetCalc.amount;
 
   const scenarioCommuteEstimate = useMemo(() => {
     const respectManualOverride =
       hasManualTransOverride &&
-      (!hasOverrideAttendanceConflict || overrideDecisions.trans !== 'calculated');
+      (!hasOverrideAttendanceConflict || !useCalculatedDespiteOverride);
 
     return calculateCommuteCosts({
       oneWayRoadKm: baselineFinancials.commute.roadKm,
@@ -447,7 +370,7 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
     baselineOfficeDays,
     hasManualTransOverride,
     hasOverrideAttendanceConflict,
-    overrideDecisions.trans,
+    useCalculatedDespiteOverride,
     baselineCommuteEstimate.manualOverrideAmount,
     isLegacyDefaultAttendance,
     isLegacyCommuteEstimate,
@@ -473,12 +396,20 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
     adjustedNet +
     fixedOtherLivingExpenses;
 
+  // Adjusted upfront relocation costs (deposit, brokerage, movers scale with housing choice)
   const adjustedMovingCosts = useMemo(
     () =>
-      calculateMovingCosts(state.from, state.city, adjustedRent, effectiveProp, state),
+      calculateMovingCosts(
+        state.from,
+        state.city,
+        adjustedRent,
+        effectiveProp,
+        state
+      ),
     [state, adjustedRent, effectiveProp]
   );
 
+  // Use centralized core formulas for adjusted savings, unrounded savings rate, and recovery period
   const adjustedCore = useMemo(
     () =>
       computeFinancialCore({
@@ -492,270 +423,103 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
         nonRefundableCost: adjustedMovingCosts.totalNonRecoverableCost,
         totalUpfrontCashOverride: adjustedMovingCosts.totalDay1CashRequired,
       }),
-    [
-      baselineCore.currentTakeHome,
-      baselineCore.currentLiving,
-      commitments,
-      inHand,
-      adjustedLivingExpenses,
-      adjustedMovingCosts,
-    ]
+    [baselineCore.currentTakeHome, baselineCore.currentLiving, commitments, inHand, adjustedLivingExpenses, adjustedMovingCosts]
   );
 
   const adjustedMonthlySavings = adjustedCore.projectedSavings;
   const monthlyDelta = adjustedMonthlySavings - baselineMonthlySavings;
   const adjustedSavingsRate = adjustedCore.projectedSavingsRate;
+
   const depositDelta =
     adjustedMovingCosts.securityDeposit - baselineMovingCosts.securityDeposit;
+
+  // Updated non-refundable cost recovery period vs. origin city savings
+  const netGainVsOrigin = adjustedCore.additionalMonthlySavings;
   const recoveryMonths = adjustedCore.economicRecoveryMonths;
 
-  // Centralized 36-month projections (single source of truth!)
-  const hasAnyValidationError = Boolean(
-    rentError || salaryGrowthError || nonRentInflationError || returnError
+  // 36-month cumulative projections (month-by-month, real Year 2 & Year 3 rent escalation)
+  const baselineSeries = useMemo(
+    () =>
+      simulate36Months(
+        inHand,
+        commitments,
+        baseLivingExpenses - baseRent,
+        baseRent,
+        BASELINE_RENT_INCREASE_PCT,
+        investmentReturnRate
+      ),
+    [inHand, commitments, baseLivingExpenses, baseRent, investmentReturnRate]
   );
 
-  const baselineProjection = useMemo(
+  const adjustedSeries = useMemo(
     () =>
-      calculateMultiYearProjection({
-        projectedMonthlyTakeHome: inHand,
-        monthlyNonRentExpenses: baseLivingExpenses - baseRent,
-        monthlyCommitments: commitments,
-        monthlyRent: baseRent,
-        annualRentIncreasePct: baselineRentEsc,
-        annualSalaryGrowthPct: baselineSalaryGrowth,
-        annualNonRentInflationPct: baselineNonRentInfl,
-        annualInvestmentReturnPct: baselineReturnRate,
-        durationMonths: DEFAULT_PROJECTION_ASSUMPTIONS.durationMonths,
-        nonRefundableRelocationCost: baselineMovingCosts.totalNonRecoverableCost,
-        refundableDepositLocked: baselineMovingCosts.securityDeposit,
-      }),
-    [
-      inHand,
-      baseLivingExpenses,
-      baseRent,
-      commitments,
-      baselineRentEsc,
-      baselineSalaryGrowth,
-      baselineNonRentInfl,
-      baselineReturnRate,
-      baselineMovingCosts.totalNonRecoverableCost,
-      baselineMovingCosts.securityDeposit,
-    ]
-  );
-
-  const adjustedProjection = useMemo(
-    () =>
-      calculateMultiYearProjection({
-        projectedMonthlyTakeHome: inHand,
-        monthlyNonRentExpenses: adjustedLivingExpenses - adjustedRent,
-        monthlyCommitments: commitments,
-        monthlyRent: adjustedRent,
+      simulate36Months(
+        inHand,
+        commitments,
+        adjustedLivingExpenses - adjustedRent,
+        adjustedRent,
         annualRentIncreasePct,
-        annualSalaryGrowthPct: salaryGrowthPct,
-        annualNonRentInflationPct: nonRentInflationPct,
-        annualInvestmentReturnPct: investmentReturnRate,
-        durationMonths: DEFAULT_PROJECTION_ASSUMPTIONS.durationMonths,
-        nonRefundableRelocationCost: adjustedMovingCosts.totalNonRecoverableCost,
-        refundableDepositLocked: adjustedMovingCosts.securityDeposit,
-      }),
+        investmentReturnRate
+      ),
     [
       inHand,
+      commitments,
       adjustedLivingExpenses,
       adjustedRent,
-      commitments,
       annualRentIncreasePct,
-      salaryGrowthPct,
-      nonRentInflationPct,
-      investmentReturnRate,
-      adjustedMovingCosts.totalNonRecoverableCost,
-      adjustedMovingCosts.securityDeposit,
-    ]
-  );
-
-  const currentCityProjection = useMemo(
-    () =>
-      calculateCurrentCityProjection({
-        currentMonthlyTakeHome: baselineCore.currentTakeHome,
-        currentMonthlyLivingExpenses: baselineCore.currentLiving,
-        monthlyCommitments: commitments,
-        annualRentIncreasePct,
-        annualSalaryGrowthPct: salaryGrowthPct,
-        annualNonRentInflationPct: nonRentInflationPct,
-        annualInvestmentReturnPct: investmentReturnRate,
-        durationMonths: DEFAULT_PROJECTION_ASSUMPTIONS.durationMonths,
-      }),
-    [
-      baselineCore.currentTakeHome,
-      baselineCore.currentLiving,
-      commitments,
-      annualRentIncreasePct,
-      salaryGrowthPct,
-      nonRentInflationPct,
       investmentReturnRate,
     ]
   );
-
-  const hasCurrentCityCurve = baselineCore.currentTakeHome > 0;
-  const baselineSeries = baselineProjection.monthlySeries.map((p) => p.endingBalance);
-  const adjustedSeries = adjustedProjection.monthlySeries.map((p) => p.endingBalance);
-  const currentCitySeries = currentCityProjection.monthlySeries.map((p) => p.endingBalance);
 
   const year1Savings = adjustedSeries[12];
-  const baseline36m = baselineProjection.endingBalance;
-  const adjusted36m = adjustedProjection.endingBalance;
+  const baseline36m = baselineSeries[36];
+  const adjusted36m = adjustedSeries[36];
   const diff36m = adjusted36m - baseline36m;
-  const currentCity36m = currentCityProjection.endingBalance;
 
+  // Determine state relative to baseline and applied scenario
   const isAtBaseline =
     officeDays === baselineOfficeDays &&
     housingMode === 'current' &&
-    annualRentIncreasePct === baselineRentEsc &&
-    salaryGrowthPct === baselineSalaryGrowth &&
-    nonRentInflationPct === baselineNonRentInfl &&
-    investmentReturnRate === baselineReturnRate &&
-    adjustedCommute === baseCommute &&
-    !hasLegacyAppliedProjection;
+    annualRentIncreasePct === BASELINE_RENT_INCREASE_PCT &&
+    investmentReturnRate === 0 &&
+    adjustedCommute === baseCommute;
 
   const matchesApplied = Boolean(
     state.appliedScenario &&
-      !hasLegacyAppliedProjection &&
       state.appliedScenario.officeDays === officeDays &&
       state.appliedScenario.housingMode === housingMode &&
       state.appliedScenario.annualRentIncreasePct === annualRentIncreasePct &&
-      (state.appliedScenario.annualSalaryGrowthPct ?? 0) === salaryGrowthPct &&
-      (state.appliedScenario.annualNonRentInflationPct ?? 0) === nonRentInflationPct &&
       state.appliedScenario.investmentReturnRate === investmentReturnRate &&
-      state.appliedScenario.adjustedCommute === adjustedCommute &&
-      state.appliedScenario.adjustedRent === adjustedRent &&
-      state.appliedScenario.adjustedUtilities === adjustedUtilities &&
-      (state.appliedScenario.adjustedFood ?? baseFood) === adjustedFood &&
-      (state.appliedScenario.adjustedInternet ?? baseNet) === adjustedNet
+      state.appliedScenario.adjustedCommute === adjustedCommute
   );
 
-  const canApply = !hasAnyValidationError && !isAtBaseline && !matchesApplied;
+  const canApply = !isAtBaseline && !matchesApplied;
   const isDeficit = adjustedMonthlySavings < 0;
 
-  const hasAdvancedChanges =
-    salaryGrowthPct !== baselineSalaryGrowth ||
-    nonRentInflationPct !== baselineNonRentInfl ||
-    investmentReturnRate !== baselineReturnRate;
-
-  const disclosures = useMemo(
-    () =>
-      getProjectionCalculationDisclosures({
-        durationMonths: DEFAULT_PROJECTION_ASSUMPTIONS.durationMonths,
-        annualRentIncreasePct,
-        annualSalaryGrowthPct: salaryGrowthPct,
-        annualNonRentInflationPct: nonRentInflationPct,
-        annualInvestmentReturnPct: investmentReturnRate,
-      }),
-    [annualRentIncreasePct, salaryGrowthPct, nonRentInflationPct, investmentReturnRate]
-  );
-
-  // Input handlers with honest inline validation (never silently clamping!)
   const handleSelectRentPreset = (val: number) => {
     setIsCustomRentOpen(false);
-    setCustomRentText(String(val));
-    setRentError(null);
     setAnnualRentIncreasePct(val);
   };
 
   const handleOpenCustomRent = () => {
     setIsCustomRentOpen(true);
-    const check = parseProjectionPercentInput(
-      customRentText,
-      PROJECTION_RATE_LIMITS.rentIncrease
-    );
-    if (check.valid && check.value !== null) {
-      setRentError(null);
-      setAnnualRentIncreasePct(check.value);
-    } else {
-      setRentError(check.error);
+    const parsed = parseFloat(customRentText);
+    if (!Number.isNaN(parsed) && parsed >= 0 && parsed <= 30) {
+      setAnnualRentIncreasePct(parsed);
     }
   };
 
   const handleCustomRentChange = (raw: string) => {
     setCustomRentText(raw);
-    const check = parseProjectionPercentInput(raw, PROJECTION_RATE_LIMITS.rentIncrease);
-    if (check.valid && check.value !== null) {
-      setRentError(null);
-      setAnnualRentIncreasePct(check.value);
-    } else {
-      setRentError(check.error);
+    const parsed = parseFloat(raw);
+    if (!Number.isNaN(parsed)) {
+      const clamped = Math.min(30, Math.max(0, parsed));
+      setAnnualRentIncreasePct(clamped);
     }
   };
 
-  const handleSalaryGrowthChange = (raw: string) => {
-    setSalaryGrowthText(raw);
-    const check = parseProjectionPercentInput(raw, PROJECTION_RATE_LIMITS.salaryGrowth);
-    if (check.valid && check.value !== null) {
-      setSalaryGrowthError(null);
-      setSalaryGrowthPct(check.value);
-    } else {
-      setSalaryGrowthError(check.error);
-    }
-  };
-
-  const handleNonRentInflationChange = (raw: string) => {
-    setNonRentInflationText(raw);
-    const check = parseProjectionPercentInput(
-      raw,
-      PROJECTION_RATE_LIMITS.nonRentInflation
-    );
-    if (check.valid && check.value !== null) {
-      setNonRentInflationError(null);
-      setNonRentInflationPct(check.value);
-    } else {
-      setNonRentInflationError(check.error);
-    }
-  };
-
-  const handleSelectReturnPreset = (val: number) => {
-    setIsCustomReturnOpen(false);
-    setCustomReturnText(String(val));
-    setReturnError(null);
-    setInvestmentReturnRate(val);
-  };
-
-  const handleOpenCustomReturn = () => {
-    setIsCustomReturnOpen(true);
-    const check = parseProjectionPercentInput(
-      customReturnText,
-      PROJECTION_RATE_LIMITS.investmentReturn
-    );
-    if (check.valid && check.value !== null) {
-      setReturnError(null);
-      setInvestmentReturnRate(check.value);
-    } else {
-      setReturnError(check.error);
-    }
-  };
-
-  const handleCustomReturnChange = (raw: string) => {
-    setCustomReturnText(raw);
-    const check = parseProjectionPercentInput(
-      raw,
-      PROJECTION_RATE_LIMITS.investmentReturn
-    );
-    if (check.valid && check.value !== null) {
-      setReturnError(null);
-      setInvestmentReturnRate(check.value);
-    } else {
-      setReturnError(check.error);
-    }
-  };
-
-  const setCategoryDecision = (
-    cat: keyof ScenarioOverrideDecisions,
-    decision: 'manual' | 'calculated'
-  ) => {
-    setOverrideDecisions((prev) => ({ ...prev, [cat]: decision }));
-  };
-
-  const commitScenario = (forceUpgradeLegacy = false) => {
-    if (hasAnyValidationError) return;
-    if (!forceUpgradeLegacy && !canApply) return;
-
+  const handleApplyScenario = () => {
+    if (!canApply) return;
     const payload: AppliedScenario = {
       officeDays,
       baselineOfficeDays,
@@ -763,26 +527,7 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
       housingLabel:
         housingMode === 'alternative' ? altHousingLabel : currentHousingLabel,
       annualRentIncreasePct,
-      annualSalaryGrowthPct: salaryGrowthPct,
-      annualNonRentInflationPct: nonRentInflationPct,
       investmentReturnRate,
-      projectionDurationMonths: DEFAULT_PROJECTION_ASSUMPTIONS.durationMonths,
-      projectionModelVersion: PROJECTION_MODEL_VERSION,
-      accommodationInclusions: state.accommodationInclusions,
-      baselineSnapshot: {
-        officeDays: baselineOfficeDays,
-        prop: state.prop,
-        rent: baseRent,
-        commute: baseCommute,
-        utilities: baseUtilities,
-        food: baseFood,
-        internet: baseNet,
-        livingExpenses: baseLivingExpenses,
-        monthlySavings: baselineMonthlySavings,
-        deposit: baselineMovingCosts.securityDeposit,
-        nonRecoverableCost: baselineMovingCosts.totalNonRecoverableCost,
-      },
-      overrideDecisions,
       adjustedRent,
       adjustedCommute,
       adjustedCommuteFixed: scenarioCommuteEstimate.fixedMonthlyCost,
@@ -803,15 +548,8 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
       adjustedDay1Cash: adjustedMovingCosts.totalDay1CashRequired,
       adjustedNonRecoverableCost: adjustedMovingCosts.totalNonRecoverableCost,
       adjustedDeposit: adjustedMovingCosts.securityDeposit,
-      wealth1Yr: Math.round(year1Savings),
-      wealth3Yr: Math.round(adjusted36m),
-      cumulativeContributions3Yr: Math.round(adjustedProjection.cumulativeContributions),
-      hypotheticalInvestmentGrowth3Yr: Math.round(
-        adjustedProjection.hypotheticalInvestmentGrowth
-      ),
-      netBenefitAfterRelocationCost3Yr: Math.round(
-        adjustedProjection.netAfterNonRefundableCost
-      ),
+      wealth1Yr: year1Savings,
+      wealth3Yr: adjusted36m,
       monthlyDelta,
       appliedAt: new Date().toISOString(),
     };
@@ -821,39 +559,17 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
   const handleResetToBaseline = () => {
     setOfficeDays(baselineOfficeDays);
     setShowCustomOfficeDays(![0, 2, 3, 5].includes(baselineOfficeDays));
+    setUseCalculatedDespiteOverride(false);
     setHousingMode('current');
-    setOverrideDecisions({
-      trans: 'manual',
-      rent: 'manual',
-      util: 'manual',
-      food: 'manual',
-      net: 'manual',
-    });
-    setAnnualRentIncreasePct(baselineRentEsc);
-    setIsCustomRentOpen(
-      !PRESET_RENT_INCREASES.includes(
-        baselineRentEsc as (typeof PRESET_RENT_INCREASES)[number]
-      )
-    );
-    setCustomRentText(String(baselineRentEsc));
-    setRentError(null);
-    setSalaryGrowthPct(baselineSalaryGrowth);
-    setSalaryGrowthText(String(baselineSalaryGrowth));
-    setSalaryGrowthError(null);
-    setNonRentInflationPct(baselineNonRentInfl);
-    setNonRentInflationText(String(baselineNonRentInfl));
-    setNonRentInflationError(null);
-    setInvestmentReturnRate(baselineReturnRate);
-    setIsCustomReturnOpen(
-      !RETURN_RATE_OPTIONS.some((o) => o.value === baselineReturnRate)
-    );
-    setCustomReturnText(String(baselineReturnRate));
-    setReturnError(null);
+    setAnnualRentIncreasePct(BASELINE_RENT_INCREASE_PCT);
+    setIsCustomRentOpen(false);
+    setInvestmentReturnRate(0);
     if (state.appliedScenario) {
       onUpdateState({ appliedScenario: null });
     }
   };
 
+  // Explanation sentence inside results card
   const officeText = formatOfficeAttendanceLabel(officeDays, {
     short: true,
     isLegacyDefault: officeDays === baselineOfficeDays && isLegacyDefaultAttendance,
@@ -862,10 +578,10 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
     housingMode === 'alternative' ? altHousingShort : currentHousingShort;
 
   const explanationText = isAtBaseline
-    ? `Showing your original assessment: ${officeText}, ${housingText}, and ${baselineRentEsc}% annual rent escalation.`
+    ? `Showing your original assessment: ${officeText}, ${housingText}, and ${BASELINE_RENT_INCREASE_PCT}% annual rent increase.`
     : isDeficit
-    ? `With ${officeText}, ${housingText}, and ${annualRentIncreasePct}% annual rent escalation, projected expenses exceed your take-home pay by ${formatINR(Math.abs(adjustedMonthlySavings))}/mo.`
-    : `With ${officeText}, ${housingText}, and ${annualRentIncreasePct}% annual rent escalation, projected monthly savings shift by ${formatSignedINR(monthlyDelta)} and 36-month balance shifts by ${formatSignedINR(diff36m)} vs. baseline.`;
+    ? `With ${officeText}, ${housingText}, and ${annualRentIncreasePct}% annual rent increase, projected expenses exceed your take-home pay by ${formatINR(Math.abs(adjustedMonthlySavings))}/mo.`
+    : `With ${officeText}, ${housingText}, and ${annualRentIncreasePct}% annual rent increase, your projected monthly savings change by ${formatSignedINR(monthlyDelta)} and 36-month savings shift by ${formatSignedINR(diff36m)}.`;
 
   // Chart geometry (SVG viewBox 600 × 220)
   const chartW = 600;
@@ -877,9 +593,7 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
   const plotW = chartW - padL - padR;
   const plotH = chartH - padT - padB;
 
-  const allValues = hasCurrentCityCurve
-    ? [...baselineSeries, ...adjustedSeries, ...currentCitySeries]
-    : [...baselineSeries, ...adjustedSeries];
+  const allValues = [...baselineSeries, ...adjustedSeries];
   const scale = getNiceScale(Math.min(...allValues), Math.max(...allValues));
   const ySpan = scale.max - scale.min || 1;
   const xForMonth = (m: number) => padL + (m / 36) * plotW;
@@ -892,47 +606,8 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
 
   const milestoneMonths = [0, 12, 24, 36];
   const milestoneLabels = ['Start', 'Year 1 (12m)', 'Year 2 (24m)', 'Year 3 (36m)'];
-  const activeHoverMonth = hoveredIdx !== null ? hoveredIdx : null;
 
-  const housingConflicts = [
-    hasRentConflict
-      ? {
-          key: 'rent' as const,
-          label: 'Rent',
-          manualAmount: state.ov!.rent as number,
-          calculatedAmount: benchmarkAltRent,
-        }
-      : null,
-    hasUtilConflict
-      ? {
-          key: 'util' as const,
-          label: 'Utilities',
-          manualAmount: state.ov!.util as number,
-          calculatedAmount: altUtilCalc.amount,
-        }
-      : null,
-    hasFoodConflict
-      ? {
-          key: 'food' as const,
-          label: 'Food',
-          manualAmount: state.ov!.food as number,
-          calculatedAmount: altFoodCalc.amount,
-        }
-      : null,
-    hasNetConflict
-      ? {
-          key: 'net' as const,
-          label: 'Internet',
-          manualAmount: state.ov!.net as number,
-          calculatedAmount: altNetCalc.amount,
-        }
-      : null,
-  ].filter(Boolean) as Array<{
-    key: 'rent' | 'util' | 'food' | 'net';
-    label: string;
-    manualAmount: number;
-    calculatedAmount: number;
-  }>;
+  const activeHoverMonth = hoveredIdx !== null ? hoveredIdx : null;
 
   return (
     <div className="ww-scope min-h-screen w-full bg-white text-[#162117] flex flex-col">
@@ -944,33 +619,6 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
         onSavedPlansClick={() => onNavigate(12)}
       />
 
-      {/* Legacy saved projection opt-in notice */}
-      {hasLegacyAppliedProjection && initialApplied && (
-        <div
-          role="status"
-          className="w-full bg-[#FEF6DF] border-b border-[#F2DDA4]"
-        >
-          <div className="max-w-[1160px] mx-auto px-6 sm:px-8 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-[12.5px] text-[#7A4F01]">
-            <div className="flex items-start sm:items-center gap-2">
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 sm:mt-0" />
-              <span>
-                This saved scenario uses an older projection model (saved 3-year total:{' '}
-                <strong className="tabular-nums">{formatINR(initialApplied.wealth3Yr)}</strong>).
-                Your saved figure is preserved until you choose to update it.
-              </span>
-            </div>
-            <button
-              type="button"
-              disabled={hasAnyValidationError}
-              onClick={() => commitScenario(true)}
-              className="px-3.5 py-1.5 rounded-full bg-[#7A4F01] text-white text-[12px] font-semibold hover:bg-[#5F3D01] transition-colors cursor-pointer shrink-0 self-start sm:self-auto disabled:opacity-50"
-            >
-              Update to latest projection model
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Subtle notice when an upstream edit cleared a previously applied What-if scenario */}
       {!state.appliedScenario && state.scenarioInvalidatedNotice && (
         <div
@@ -979,7 +627,9 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
           className="w-full bg-[#F4F5F0] border-b border-[#EAEDE8]"
         >
           <div className="max-w-[1160px] mx-auto px-6 sm:px-8 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[12.5px] text-[#162117]">
-            <span className="min-w-0">{state.scenarioInvalidatedNotice.reason}</span>
+            <span className="min-w-0">
+              {state.scenarioInvalidatedNotice.reason}
+            </span>
             <button
               type="button"
               onClick={() => onUpdateState({ scenarioInvalidatedNotice: null })}
@@ -991,8 +641,8 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
         </div>
       )}
 
-      {/* Applied confirmation banner */}
-      {state.appliedScenario && !hasLegacyAppliedProjection && (
+      {/* State 08.06 — Applied confirmation banner */}
+      {state.appliedScenario && (
         <div
           role="status"
           aria-live="polite"
@@ -1034,7 +684,7 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
               What if your plans change?
             </h1>
             <p className="text-[14.5px] text-[#626B60] mt-2 leading-relaxed">
-              Explore different scenarios and see how they affect your expenses and 3-year savings outlook.
+              Explore different scenarios and see how they affect your expenses and savings.
             </p>
           </div>
           <p className="text-[12.5px] text-[#626B60] md:text-right shrink-0">
@@ -1045,7 +695,10 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
         {/* Two-column workspace */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 pt-8 items-start">
           {/* Left Column: Scenario Controls */}
-          <section aria-label="Scenario adjustments" className="lg:col-span-5 space-y-6">
+          <section
+            aria-label="Scenario adjustments"
+            className="lg:col-span-5 space-y-6"
+          >
             {/* 1. Office attendance */}
             <div className="pb-6 border-b border-[#EAEDE8]">
               <div className="flex items-center justify-between gap-2">
@@ -1053,11 +706,7 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
                   Office attendance
                 </h2>
                 <span className="text-[11.5px] text-[#626B60] tabular-nums">
-                  Baseline:{' '}
-                  {formatOfficeAttendanceLabel(baselineOfficeDays, {
-                    short: true,
-                    isLegacyDefault: isLegacyDefaultAttendance,
-                  })}
+                  Baseline: {formatOfficeAttendanceLabel(baselineOfficeDays, { short: true, isLegacyDefault: isLegacyDefaultAttendance })}
                 </span>
               </div>
               <p className="text-[12.5px] text-[#626B60] mt-1 leading-relaxed">
@@ -1092,6 +741,7 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
                 })}
               </div>
 
+              {/* Custom office days (1, 4, 6, 7) */}
               <div className="mt-2.5 flex items-center gap-2 flex-wrap">
                 <button
                   type="button"
@@ -1120,7 +770,7 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
                 )}
               </div>
 
-              {/* Manual transportation override conflict */}
+              {/* Manual transportation budget override conflict banner */}
               {hasOverrideAttendanceConflict && (
                 <div
                   role="alert"
@@ -1128,17 +778,15 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
                 >
                   <p className="leading-relaxed">
                     You entered a manual transport budget of{' '}
-                    <strong className="tabular-nums">
-                      {formatINR(baselineCommuteEstimate.manualOverrideAmount ?? 0)}/mo
-                    </strong>{' '}
+                    <strong className="tabular-nums">{formatINR(baselineCommuteEstimate.manualOverrideAmount ?? 0)}/mo</strong>{' '}
                     in Step 07. Changing attendance will not silently scale your manual budget.
                   </p>
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
-                      onClick={() => setCategoryDecision('trans', 'manual')}
+                      onClick={() => setUseCalculatedDespiteOverride(false)}
                       className={`px-3 py-1 rounded-full text-[11.5px] font-semibold border cursor-pointer ${
-                        overrideDecisions.trans !== 'calculated'
+                        !useCalculatedDespiteOverride
                           ? 'bg-[#7A4F01] text-white border-[#7A4F01]'
                           : 'bg-white text-[#7A4F01] border-[#D5B567]'
                       }`}
@@ -1147,9 +795,9 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setCategoryDecision('trans', 'calculated')}
+                      onClick={() => setUseCalculatedDespiteOverride(true)}
                       className={`px-3 py-1 rounded-full text-[11.5px] font-semibold border cursor-pointer ${
-                        overrideDecisions.trans === 'calculated'
+                        useCalculatedDespiteOverride
                           ? 'bg-[#163300] text-white border-[#163300]'
                           : 'bg-white text-[#163300] border-[#163300]/40'
                       }`}
@@ -1160,11 +808,9 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
                 </div>
               )}
 
-              {(officeDays !== baselineOfficeDays ||
-                overrideDecisions.trans === 'calculated') && (
+              {(officeDays !== baselineOfficeDays || useCalculatedDespiteOverride) && (
                 <p className="text-[12px] text-[#163300] mt-2.5 tabular-nums">
-                  Commute estimate: {formatINR(adjustedCommute)}/mo (
-                  {formatSignedINR(adjustedCommute - baseCommute)} vs. baseline)
+                  Commute estimate: {formatINR(adjustedCommute)}/mo ({formatSignedINR(adjustedCommute - baseCommute)} vs. baseline)
                   {officeDays === 0 && !scenarioCommuteEstimate.isManualOverride
                     ? ' · ₹0 variable office commute'
                     : ` · ${scenarioCommuteEstimate.monthlyCommuteTrips.toFixed(1)} trips/mo`}
@@ -1174,7 +820,9 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
 
             {/* 2. Accommodation */}
             <div className="pb-6 border-b border-[#EAEDE8]">
-              <h2 className="text-[14.5px] font-semibold text-[#162117]">Accommodation</h2>
+              <h2 className="text-[14.5px] font-semibold text-[#162117]">
+                Accommodation
+              </h2>
               <p className="text-[12.5px] text-[#626B60] mt-1 leading-relaxed">
                 {isBaselineSolo
                   ? `Sharing a 2 BHK lowers monthly rent and utility bills compared to living independently in a ${SHORT_HOUSING[state.prop] || 'flat'}.`
@@ -1231,69 +879,15 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
                   </div>
                 </button>
               </div>
-
-              {/* Explicit manual override conflict controls for rent, utilities, food, internet */}
-              {housingConflicts.length > 0 && (
-                <div
-                  role="alert"
-                  className="mt-3 rounded-xl bg-[#FEF6DF] border border-[#F2DDA4] p-3 space-y-2.5 text-[12px] text-[#7A4F01]"
-                >
-                  <p className="leading-relaxed">
-                    You have manual Step 07 budget entries. Switching accommodation will not silently scale or overwrite them — choose which value to use for this scenario:
-                  </p>
-                  <div className="space-y-2">
-                    {housingConflicts.map((item) => {
-                      const decision = overrideDecisions[item.key] ?? 'manual';
-                      return (
-                        <div
-                          key={item.key}
-                          className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[#F2DDA4]/70"
-                        >
-                          <span className="font-semibold text-[#5F3D01]">{item.label}</span>
-                          <div className="flex flex-wrap gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => setCategoryDecision(item.key, 'manual')}
-                              className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border cursor-pointer tabular-nums ${
-                                decision !== 'calculated'
-                                  ? 'bg-[#7A4F01] text-white border-[#7A4F01]'
-                                  : 'bg-white text-[#7A4F01] border-[#D5B567]'
-                              }`}
-                            >
-                              Keep manual ({formatINR(item.manualAmount)})
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setCategoryDecision(item.key, 'calculated')}
-                              className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border cursor-pointer tabular-nums ${
-                                decision === 'calculated'
-                                  ? 'bg-[#163300] text-white border-[#163300]'
-                                  : 'bg-white text-[#163300] border-[#163300]/40'
-                              }`}
-                            >
-                              Use calculated ({formatINR(item.calculatedAmount)})
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
             </div>
 
-            {/* 3. Annual rent escalation */}
+            {/* 3. Annual rent increase */}
             <div className="pb-6 border-b border-[#EAEDE8]">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-[14.5px] font-semibold text-[#162117]">
-                  Annual rent escalation
-                </h2>
-                <span className="text-[11.5px] text-[#626B60] tabular-nums">
-                  {annualRentIncreasePct}% / yr
-                </span>
-              </div>
+              <h2 className="text-[14.5px] font-semibold text-[#162117]">
+                Annual rent increase
+              </h2>
               <p className="text-[12.5px] text-[#626B60] mt-1 leading-relaxed">
-                Compounds yearly on lease renewal (Year 2 and Year 3). Default is a conservative 0%.
+                Compounds yearly on lease renewal, affecting your projected savings in Year 2 and Year 3.
               </p>
               <div
                 role="radiogroup"
@@ -1335,230 +929,62 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
               </div>
 
               {isCustomRentOpen && (
-                <div className="mt-3 space-y-1.5">
-                  <div className="flex items-center gap-2.5">
-                    <label
-                      htmlFor="ww-custom-rent-pct"
-                      className="text-[12.5px] text-[#626B60]"
-                    >
-                      Custom annual increase:
-                    </label>
-                    <div
-                      className={`inline-flex items-center rounded-lg border bg-white px-2.5 py-1.5 ${
-                        rentError
-                          ? 'border-[#B42318]'
-                          : 'border-[#C5CCC0] focus-within:border-[#163300]'
-                      }`}
-                    >
-                      <input
-                        id="ww-custom-rent-pct"
-                        type="number"
-                        step="0.5"
-                        value={customRentText}
-                        onChange={(e) => handleCustomRentChange(e.target.value)}
-                        aria-invalid={Boolean(rentError)}
-                        className="w-16 text-[13px] font-medium text-[#162117] tabular-nums focus:outline-none bg-transparent"
-                      />
-                      <span className="text-[12px] text-[#626B60] ml-1">% / yr</span>
-                    </div>
+                <div className="mt-3 flex items-center gap-2.5">
+                  <label
+                    htmlFor="ww-custom-rent-pct"
+                    className="text-[12.5px] text-[#626B60]"
+                  >
+                    Custom annual increase:
+                  </label>
+                  <div className="inline-flex items-center rounded-lg border border-[#C5CCC0] bg-white px-2.5 py-1.5 focus-within:border-[#163300]">
+                    <input
+                      id="ww-custom-rent-pct"
+                      type="number"
+                      min={0}
+                      max={30}
+                      step={0.5}
+                      value={customRentText}
+                      onChange={(e) => handleCustomRentChange(e.target.value)}
+                      className="w-14 text-[13px] font-medium text-[#162117] tabular-nums focus:outline-none bg-transparent"
+                    />
+                    <span className="text-[12px] text-[#626B60] ml-1">% / yr</span>
                   </div>
-                  {rentError && (
-                    <p role="alert" className="text-[11.5px] text-[#B42318]">
-                      {rentError}
-                    </p>
-                  )}
                 </div>
               )}
             </div>
 
-            {/* 4. Collapsible Advanced Projection Assumptions (collapsed by default) */}
-            <div className="border border-[#EAEDE8] rounded-xl bg-white overflow-hidden">
-              <button
-                type="button"
-                aria-expanded={advancedOpen}
-                onClick={() => setAdvancedOpen((v) => !v)}
-                className="w-full px-4 py-3.5 flex items-center justify-between text-left hover:bg-[#FAFBF9] transition-colors cursor-pointer"
-              >
-                <div>
-                  <span className="text-[13.5px] font-semibold text-[#162117] block">
-                    Advanced projection assumptions
-                  </span>
-                  <span className="text-[11.5px] text-[#626B60] tabular-nums">
-                    {hasAdvancedChanges
-                      ? `Salary ${salaryGrowthPct}% · Non-rent infl ${nonRentInflationPct}% · Return ${investmentReturnRate}%`
-                      : 'Optional · Defaults to conservative 0%'}
-                  </span>
-                </div>
-                <ChevronDown
-                  className={`w-4 h-4 text-[#626B60] shrink-0 transition-transform duration-200 ${
-                    advancedOpen ? 'rotate-180' : ''
-                  }`}
-                />
-              </button>
-
-              {advancedOpen && (
-                <div className="px-4 pb-4 pt-3 border-t border-[#EAEDE8] space-y-5">
-                  {/* Annual salary growth */}
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <label
-                        htmlFor="ww-salary-growth-pct"
-                        className="text-[13px] font-medium text-[#162117]"
-                      >
-                        Annual salary growth
-                      </label>
-                      <div
-                        className={`inline-flex items-center rounded-lg border bg-white px-2.5 py-1 ${
-                          salaryGrowthError
-                            ? 'border-[#B42318]'
-                            : 'border-[#C5CCC0] focus-within:border-[#163300]'
-                        }`}
-                      >
-                        <input
-                          id="ww-salary-growth-pct"
-                          type="number"
-                          step="0.5"
-                          value={salaryGrowthText}
-                          onChange={(e) => handleSalaryGrowthChange(e.target.value)}
-                          aria-invalid={Boolean(salaryGrowthError)}
-                          className="w-16 text-[13px] font-medium text-[#162117] tabular-nums focus:outline-none bg-transparent text-right"
-                        />
-                        <span className="text-[12px] text-[#626B60] ml-1">% / yr</span>
-                      </div>
-                    </div>
-                    <p className="text-[11.5px] text-[#626B60]">
-                      Applies after each completed 12-month period. Default is 0% (no assumed raises).
-                    </p>
-                    {salaryGrowthError && (
-                      <p role="alert" className="text-[11.5px] text-[#B42318]">
-                        {salaryGrowthError}
-                      </p>
-                    )}
-                  </div>
-
-                  {/* Annual non-rent expense inflation */}
-                  <div className="space-y-1.5 pt-3 border-t border-[#EAEDE8]">
-                    <div className="flex items-center justify-between gap-2">
-                      <label
-                        htmlFor="ww-nonrent-infl-pct"
-                        className="text-[13px] font-medium text-[#162117]"
-                      >
-                        Annual non-rent expense inflation
-                      </label>
-                      <div
-                        className={`inline-flex items-center rounded-lg border bg-white px-2.5 py-1 ${
-                          nonRentInflationError
-                            ? 'border-[#B42318]'
-                            : 'border-[#C5CCC0] focus-within:border-[#163300]'
-                        }`}
-                      >
-                        <input
-                          id="ww-nonrent-infl-pct"
-                          type="number"
-                          step="0.5"
-                          value={nonRentInflationText}
-                          onChange={(e) => handleNonRentInflationChange(e.target.value)}
-                          aria-invalid={Boolean(nonRentInflationError)}
-                          className="w-16 text-[13px] font-medium text-[#162117] tabular-nums focus:outline-none bg-transparent text-right"
-                        />
-                        <span className="text-[12px] text-[#626B60] ml-1">% / yr</span>
-                      </div>
-                    </div>
-                    <p className="text-[11.5px] text-[#626B60]">
-                      Applies only to non-rent living costs. Fixed EMIs and rent are unaffected.
-                    </p>
-                    {nonRentInflationError && (
-                      <p role="alert" className="text-[11.5px] text-[#B42318]">
-                        {nonRentInflationError}
-                      </p>
-                    )}
-                  </div>
-
-                  {/* Hypothetical investment return */}
-                  <div className="space-y-2.5 pt-3 border-t border-[#EAEDE8]">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[13px] font-medium text-[#162117]">
-                        Hypothetical investment return
-                      </span>
-                      <span className="text-[11.5px] text-[#626B60] tabular-nums">
-                        {investmentReturnRate === 0
-                          ? 'Cash (0%)'
-                          : `${investmentReturnRate}% p.a.`}
-                      </span>
-                    </div>
-                    <p className="text-[11.5px] text-[#626B60]">
-                      Compounds positive balances only using effective monthly rate (1 + r)^(1/12) − 1. Negative returns supported.
-                    </p>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 gap-2">
-                      {RETURN_RATE_OPTIONS.map((opt) => {
-                        const selected =
-                          !isCustomReturnOpen && investmentReturnRate === opt.value;
-                        return (
-                          <button
-                            key={opt.value}
-                            type="button"
-                            onClick={() => handleSelectReturnPreset(opt.value)}
-                            className={`px-3 py-2 rounded-xl border text-[12px] font-medium tabular-nums transition-colors cursor-pointer ${
-                              selected
-                                ? 'bg-[#ECF9E0] text-[#163300] border-[#163300]'
-                                : 'bg-white text-[#626B60] border-[#EAEDE8] hover:border-[#C5CCC0] hover:text-[#162117]'
-                            }`}
-                          >
-                            {opt.label}
-                          </button>
-                        );
-                      })}
-                      <button
-                        type="button"
-                        onClick={handleOpenCustomReturn}
-                        className={`px-3 py-2 rounded-xl border text-[12px] font-medium transition-colors cursor-pointer ${
-                          isCustomReturnOpen
-                            ? 'bg-[#ECF9E0] text-[#163300] border-[#163300]'
-                            : 'bg-white text-[#626B60] border-[#EAEDE8] hover:border-[#C5CCC0] hover:text-[#162117]'
-                        }`}
-                      >
-                        Custom %
-                      </button>
-                    </div>
-
-                    {isCustomReturnOpen && (
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2">
-                          <label
-                            htmlFor="ww-custom-return-pct"
-                            className="text-[12px] text-[#626B60]"
-                          >
-                            Custom annual return:
-                          </label>
-                          <div
-                            className={`inline-flex items-center rounded-lg border bg-white px-2.5 py-1 ${
-                              returnError
-                                ? 'border-[#B42318]'
-                                : 'border-[#C5CCC0] focus-within:border-[#163300]'
-                            }`}
-                          >
-                            <input
-                              id="ww-custom-return-pct"
-                              type="number"
-                              step="0.5"
-                              value={customReturnText}
-                              onChange={(e) => handleCustomReturnChange(e.target.value)}
-                              aria-invalid={Boolean(returnError)}
-                              className="w-16 text-[13px] font-medium text-[#162117] tabular-nums focus:outline-none bg-transparent text-right"
-                            />
-                            <span className="text-[12px] text-[#626B60] ml-1">% p.a.</span>
-                          </div>
-                        </div>
-                        {returnError && (
-                          <p role="alert" className="text-[11.5px] text-[#B42318]">
-                            {returnError}
-                          </p>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
+            {/* 4. Investment return (optional compounding) */}
+            <div className="pb-6 border-b border-[#EAEDE8]">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-[14.5px] font-semibold text-[#162117]">
+                  Savings return assumption
+                </h2>
+                <span className="text-[11.5px] text-[#626B60] tabular-nums">
+                  {investmentReturnRate === 0 ? 'Cash savings' : `${investmentReturnRate}% p.a.`}
+                </span>
+              </div>
+              <p className="text-[12.5px] text-[#626B60] mt-1 leading-relaxed">
+                Keep at 0% for pure cash savings, or apply an estimated annual return to your 3-year chart.
+              </p>
+              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 gap-2 mt-3">
+                {RETURN_RATE_OPTIONS.map((opt) => {
+                  const selected = investmentReturnRate === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setInvestmentReturnRate(opt.value)}
+                      className={`px-3 py-2 rounded-xl border text-[12.5px] font-medium tabular-nums transition-colors cursor-pointer ${
+                        selected
+                          ? 'bg-[#ECF9E0] text-[#163300] border-[#163300]'
+                          : 'bg-white text-[#626B60] border-[#EAEDE8] hover:border-[#C5CCC0] hover:text-[#162117]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {/* Actions */}
@@ -1567,7 +993,7 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
                 <button
                   type="button"
                   disabled={!canApply}
-                  onClick={() => commitScenario(false)}
+                  onClick={handleApplyScenario}
                   className={`px-5 py-2.5 rounded-full text-[13.5px] font-semibold transition-colors ${
                     canApply
                       ? 'bg-[#163300] text-white hover:bg-[#1E4400] cursor-pointer'
@@ -1588,9 +1014,7 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
               </div>
 
               <p className="text-[12.5px] font-medium text-[#162117]">
-                {hasAnyValidationError
-                  ? 'Fix the highlighted assumption input above to apply this scenario.'
-                  : isAtBaseline
+                {isAtBaseline
                   ? 'Baseline scenario active'
                   : matchesApplied
                   ? `Adjusted scenario applied (${formatSignedINR(monthlyDelta)}/mo vs. baseline)`
@@ -1598,41 +1022,48 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
               </p>
             </div>
 
-            {/* Expandable "How are these projections calculated?" */}
+            {/* Expandable calculation assumptions */}
             <div className="border border-[#EAEDE8] rounded-xl bg-white overflow-hidden">
               <button
                 type="button"
-                aria-expanded={methodologyOpen}
-                onClick={() => setMethodologyOpen((v) => !v)}
+                aria-expanded={assumptionsOpen}
+                onClick={() => setAssumptionsOpen((v) => !v)}
                 className="w-full px-4 py-3.5 flex items-center justify-between text-left text-[13.5px] font-semibold text-[#162117] hover:bg-[#FAFBF9] transition-colors cursor-pointer"
               >
-                <span>How are these projections calculated?</span>
+                <span>Calculation assumptions</span>
                 <ChevronDown
                   className={`w-4 h-4 text-[#626B60] transition-transform duration-200 ${
-                    methodologyOpen ? 'rotate-180' : ''
+                    assumptionsOpen ? 'rotate-180' : ''
                   }`}
                 />
               </button>
 
-              {methodologyOpen && (
-                <div className="px-4 pb-4 pt-2 border-t border-[#EAEDE8] space-y-2.5 text-[12.5px] text-[#626B60] leading-relaxed">
-                  {disclosures.map((item) => (
-                    <p key={item.title}>
-                      <strong className="text-[#162117] font-medium">
-                        {item.title}:
-                      </strong>{' '}
-                      {item.body}
-                    </p>
-                  ))}
-                  {currentCityProjection.isSimplifiedComparison &&
-                    currentCityProjection.simplificationNote && (
-                      <p>
-                        <strong className="text-[#162117] font-medium">
-                          Current city comparison:
-                        </strong>{' '}
-                        {currentCityProjection.simplificationNote}
-                      </p>
-                    )}
+              {assumptionsOpen && (
+                <div className="px-4 pb-4 pt-1 border-t border-[#EAEDE8] space-y-2.5 text-[12.5px] text-[#626B60] leading-relaxed">
+                  <p>
+                    <strong className="text-[#162117] font-medium">Commute calculation:</strong>{' '}
+                    Uses your actual route distance ({scenarioCommuteEstimate.oneWayRoadKm} km one-way · {scenarioCommuteEstimate.routeSource}) with{' '}
+                    {scenarioCommuteEstimate.monthlyCommuteTrips.toFixed(1)} round-trip trips ({scenarioCommuteEstimate.monthlyCommuteDistanceKm} km/month) at{' '}
+                    {scenarioCommuteEstimate.assumptionsUsed.workingWeeksPerMonth} working weeks/month. Fixed costs ({formatINR(scenarioCommuteEstimate.fixedMonthlyCost)}/mo) never scale with attendance; only variable trip/distance costs ({formatINR(scenarioCommuteEstimate.variableMonthlyCost)}/mo) change. {scenarioCommuteEstimate.modeSpecificRoutingNote}
+                  </p>
+                  <p>
+                    <strong className="text-[#162117] font-medium">Accommodation shift:</strong>{' '}
+                    {isBaselineSolo
+                      ? `Switching to shared accommodation uses the neighbourhood Shared 2 BHK planning estimate (${formatINR(altRentEstimate)}/mo individual rent share), recalculates utilities & seasonal AC modifier using the shared expense engine (${formatSignedINR(altUtilitiesEstimate - baseUtilities)}/mo), respects any active PG/shared inclusions, and updates deposit and brokerage.`
+                      : `Switching to independent living uses the neighbourhood 1 BHK planning estimate (${formatINR(altRentEstimate)}/mo rent), applies household utilities and ${currentCityData.name} seasonal AC adjustment (${formatSignedINR(altUtilitiesEstimate - baseUtilities)}/mo), removes PG/shared inclusions for meals, utilities & Wi-Fi where applicable, and updates deposit and brokerage.`}
+                  </p>
+                  <p>
+                    <strong className="text-[#162117] font-medium">Annual rent escalation:</strong>{' '}
+                    Month 1 reflects your current lease rent. Year 2 (months 13–24) and Year 3 (months 25–36) compound annually at the selected rate. The baseline comparison uses {BASELINE_RENT_INCREASE_PCT}% annual rent escalation.
+                  </p>
+                  <p>
+                    <strong className="text-[#162117] font-medium">3-year chart &amp; returns:</strong>{' '}
+                    Monthly savings are accumulated month-by-month across 36 months. When a return rate above 0% is chosen, only positive cumulative balances compound monthly. Upfront relocation costs are excluded from the curve and shown separately below.
+                  </p>
+                  <p>
+                    <strong className="text-[#162117] font-medium">Fixed commitments:</strong>{' '}
+                    Monthly savings equal take-home pay ({formatINR(inHand)}) minus living expenses minus fixed commitments ({formatINR(commitments)}). Your Step 07 baseline overrides remain untouched while previewing.
+                  </p>
                 </div>
               )}
             </div>
@@ -1643,7 +1074,7 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
             aria-label="Projected scenario results"
             className="lg:col-span-7 space-y-5 lg:sticky lg:top-[84px]"
           >
-            {/* Summary panel */}
+            {/* Light-green (or deficit) summary panel */}
             <div
               className={`rounded-2xl border p-6 sm:p-7 transition-colors ${
                 isDeficit
@@ -1731,7 +1162,7 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
                 </div>
                 <div>
                   <span className="text-[11.5px] text-[#626B60] block">
-                    12-month projected
+                    12-month savings
                   </span>
                   <span
                     className={`text-[13.5px] font-semibold tabular-nums mt-0.5 block ${
@@ -1774,14 +1205,11 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
               <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2 mb-5">
                 <div>
                   <h2 className="text-[16px] font-semibold text-[#162117]">
-                    3-year projected savings outlook
+                    3-year cumulative savings outlook
                   </h2>
                   <p className="text-[12.5px] text-[#626B60] mt-0.5">
-                    36-month cumulative estimate: adjusted vs. baseline
-                    {hasCurrentCityCurve ? ' vs. staying in current city' : ''}
-                    {investmentReturnRate !== 0
-                      ? ` (${investmentReturnRate}% p.a. hypothetical)`
-                      : ''}
+                    Estimated savings over 36 months: baseline vs. adjusted scenario
+                    {investmentReturnRate > 0 ? ` (${investmentReturnRate}% p.a. est.)` : ''}
                   </p>
                 </div>
                 <div className="sm:text-right shrink-0">
@@ -1803,16 +1231,15 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
                   viewBox={`0 0 ${chartW} ${chartH}`}
                   className="w-full h-auto overflow-visible"
                   role="img"
-                  aria-label={`3-year projected savings chart comparing original baseline (${formatINR(
-                    baseline36m
-                  )}) and adjusted scenario (${formatINR(adjusted36m)}).`}
+                  aria-label={`3-year cumulative savings projection chart comparing original baseline (${formatINR(baseline36m)}) and adjusted scenario (${formatINR(adjusted36m)}).`}
                   onMouseLeave={() => setHoveredIdx(null)}
                 >
-                  <title>3-year projected savings outlook</title>
+                  <title>3-year cumulative savings projection</title>
                   <desc>
-                    Monthly cumulative balance from Start to Year 3 (36 months) separating savings contributions from hypothetical investment growth.
+                    Monthly cumulative savings from Start to Year 3 (36 months) accounting for annual rent escalation.
                   </desc>
 
+                  {/* Horizontal gridlines + Y-axis labels */}
                   {scale.ticks.map((tick) => {
                     const y = yForVal(tick);
                     const isZero = tick === 0;
@@ -1840,6 +1267,7 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
                     );
                   })}
 
+                  {/* X-axis milestone labels */}
                   {milestoneMonths.map((m, idx) => (
                     <text
                       key={m}
@@ -1853,6 +1281,7 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
                     </text>
                   ))}
 
+                  {/* Hover guide line */}
                   {activeHoverMonth !== null && (
                     <line
                       x1={xForMonth(activeHoverMonth)}
@@ -1865,20 +1294,7 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
                     />
                   )}
 
-                  {/* Current city comparison (dotted muted) */}
-                  {hasCurrentCityCurve && (
-                    <path
-                      d={makePath(currentCitySeries)}
-                      fill="none"
-                      stroke="#626B60"
-                      strokeWidth="1.6"
-                      strokeDasharray="2 4"
-                      strokeLinejoin="round"
-                      strokeLinecap="round"
-                    />
-                  )}
-
-                  {/* Original destination baseline (dashed neutral) */}
+                  {/* Original baseline (dashed neutral) */}
                   <path
                     d={makePath(baselineSeries)}
                     fill="none"
@@ -1899,6 +1315,7 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
                     strokeLinecap="round"
                   />
 
+                  {/* Milestone dots for adjusted scenario */}
                   {milestoneMonths.map((m) => (
                     <circle
                       key={`adj-${m}`}
@@ -1911,6 +1328,7 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
                     />
                   ))}
 
+                  {/* Interactive hover hit zones */}
                   {milestoneMonths.map((m) => (
                     <rect
                       key={`hit-${m}`}
@@ -1924,13 +1342,12 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
                       onFocus={() => setHoveredIdx(m)}
                       onBlur={() => setHoveredIdx(null)}
                       tabIndex={0}
-                      aria-label={`Month ${m}: baseline ${formatINR(
-                        baselineSeries[m]
-                      )}, adjusted ${formatINR(adjustedSeries[m])}`}
+                      aria-label={`Month ${m}: baseline ${formatINR(baselineSeries[m])}, adjusted ${formatINR(adjustedSeries[m])}`}
                     />
                   ))}
                 </svg>
 
+                {/* Crisp hover tooltip */}
                 {activeHoverMonth !== null && (
                   <div
                     className="pointer-events-none absolute top-1 z-10 rounded-xl border border-[#EAEDE8] bg-white px-3 py-2 text-[11.5px] shadow-sm tabular-nums"
@@ -1938,10 +1355,7 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
                       left:
                         activeHoverMonth >= 24
                           ? 'auto'
-                          : `${Math.min(
-                              72,
-                              Math.max(10, (xForMonth(activeHoverMonth) / chartW) * 100)
-                            )}%`,
+                          : `${Math.min(72, Math.max(10, (xForMonth(activeHoverMonth) / chartW) * 100))}%`,
                       right: activeHoverMonth >= 24 ? '18px' : 'auto',
                     }}
                   >
@@ -1952,26 +1366,17 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
                     </div>
                     <div className="flex items-center justify-between gap-4 text-[#163300]">
                       <span>Adjusted:</span>
-                      <span className="font-semibold">
-                        {formatINR(adjustedSeries[activeHoverMonth])}
-                      </span>
+                      <span className="font-semibold">{formatINR(adjustedSeries[activeHoverMonth])}</span>
                     </div>
                     <div className="flex items-center justify-between gap-4 text-[#626B60]">
                       <span>Baseline:</span>
                       <span>{formatINR(baselineSeries[activeHoverMonth])}</span>
                     </div>
-                    {hasCurrentCityCurve && (
-                      <div className="flex items-center justify-between gap-4 text-[#626B60]">
-                        <span>Current city:</span>
-                        <span>{formatINR(currentCitySeries[activeHoverMonth])}</span>
-                      </div>
-                    )}
                     <div className="flex items-center justify-between gap-4 pt-1 mt-1 border-t border-[#EAEDE8] text-[#162117]">
-                      <span>vs. Baseline:</span>
+                      <span>Difference:</span>
                       <span className="font-semibold">
                         {formatSignedINR(
-                          adjustedSeries[activeHoverMonth] -
-                            baselineSeries[activeHoverMonth]
+                          adjustedSeries[activeHoverMonth] - baselineSeries[activeHoverMonth]
                         )}
                       </span>
                     </div>
@@ -1981,7 +1386,7 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
 
               {/* Legend row */}
               <div className="flex flex-wrap items-center justify-between gap-3 pt-4 mt-2 border-t border-[#EAEDE8] text-[12px]">
-                <div className="flex flex-wrap items-center gap-4">
+                <div className="flex flex-wrap items-center gap-5">
                   <span className="inline-flex items-center gap-2 font-medium text-[#162117]">
                     <span
                       className={`inline-block w-3.5 h-[2.5px] rounded-full ${
@@ -1992,14 +1397,8 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
                   </span>
                   <span className="inline-flex items-center gap-2 text-[#626B60] tabular-nums">
                     <span className="inline-block w-4 border-t-2 border-dashed border-[#9CA698]" />
-                    Baseline ({formatINR(baseline36m)})
+                    Original baseline ({formatINR(baseline36m)})
                   </span>
-                  {hasCurrentCityCurve && (
-                    <span className="inline-flex items-center gap-2 text-[#626B60] tabular-nums">
-                      <span className="inline-block w-4 border-t-2 border-dotted border-[#626B60]" />
-                      Current city ({formatINR(currentCity36m)})
-                    </span>
-                  )}
                 </div>
                 <span
                   className={`font-semibold tabular-nums ${
@@ -2010,62 +1409,19 @@ export const Screen10WhatIfScenarios: React.FC<WireframeScreenProps> = ({
                       : 'text-[#162117]'
                   }`}
                 >
-                  vs. Baseline: {formatSignedINR(diff36m)}
+                  Difference: {formatSignedINR(diff36m)}
                 </span>
               </div>
 
-              {/* Transparent breakdown: Contributions vs Hypothetical Growth vs Relocation Costs */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-4 mt-4 border-t border-[#EAEDE8] text-[12px] tabular-nums">
-                <div className="rounded-xl bg-[#F4F5F0] p-3 space-y-1">
-                  <span className="text-[#626B60] block">
-                    Cumulative savings contributions (36m)
-                  </span>
-                  <span className="text-[14px] font-semibold text-[#162117] block">
-                    {formatINR(adjustedProjection.cumulativeContributions)}
-                  </span>
-                  {investmentReturnRate !== 0 && (
-                    <span className="text-[11.5px] text-[#626B60] block">
-                      + Hypothetical growth ({investmentReturnRate}% p.a., not guaranteed):{' '}
-                      <strong className="text-[#162117]">
-                        {formatSignedINR(adjustedProjection.hypotheticalInvestmentGrowth)}
-                      </strong>
-                    </span>
-                  )}
-                </div>
-
-                <div className="rounded-xl bg-[#F4F5F0] p-3 space-y-1">
-                  <span className="text-[#626B60] block">
-                    Net after non-refundable relocation costs
-                  </span>
-                  <span
-                    className={`text-[14px] font-semibold block ${
-                      adjustedProjection.netAfterNonRefundableCost < 0
-                        ? 'text-[#B42318]'
-                        : 'text-[#163300]'
-                    }`}
-                  >
-                    {formatINR(adjustedProjection.netAfterNonRefundableCost)}
-                  </span>
-                  <span className="text-[11.5px] text-[#626B60] block">
-                    Subtracted once: {formatINR(adjustedProjection.nonRefundableRelocationCost)} ·
-                    Refundable deposit locked: {formatINR(adjustedProjection.refundableDepositLocked)}
-                  </span>
-                </div>
-              </div>
-
-              {currentCityProjection.isSimplifiedComparison &&
-                hasCurrentCityCurve &&
-                currentCityProjection.simplificationNote && (
-                  <p className="text-[11.5px] text-[#626B60] mt-3">
-                    {currentCityProjection.simplificationNote}
-                  </p>
-                )}
+              <p className="text-[11.5px] text-[#626B60] mt-3 tabular-nums">
+                Excludes upfront relocation costs ({formatINR(adjustedMovingCosts.totalNonRecoverableCost)} non-refundable, {formatINR(adjustedMovingCosts.securityDeposit)} refundable deposit). Baseline assumes {BASELINE_RENT_INCREASE_PCT}% annual rent increase.
+              </p>
             </div>
           </section>
         </div>
       </main>
 
-      {/* Anchored bottom navigation bar */}
+      {/* Non-overlapping anchored bottom navigation bar */}
       <footer className="mt-auto w-full bg-white border-t border-[#EAEDE8]">
         <div className="max-w-[1160px] mx-auto px-6 sm:px-8 py-4 flex flex-wrap items-center justify-between gap-3">
           <button

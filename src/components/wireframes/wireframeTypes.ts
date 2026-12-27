@@ -7,7 +7,6 @@ import {
   WorkplaceHub,
 } from '../../types';
 import { RouteInfo } from '../../services/routingService';
-import { EvaluatedRelocationVerdict } from '../../services/verdictCalculator';
 
 export interface WireframeScreenProps {
   state: RelocationState;
@@ -16,7 +15,7 @@ export interface WireframeScreenProps {
   scoredNeighbourhoods: ScoredNeighbourhood[];
   chosenNeighbourhood: ScoredNeighbourhood;
   movingCosts: MovingCostBreakdown;
-  verdict: EvaluatedRelocationVerdict | null;
+  verdict: RelocationVerdict;
   routeMap?: Map<string, RouteInfo>;
   onRouteLoaded?: (areaName: string, route: RouteInfo) => void;
   candidateWp?: WorkplaceHub | null;

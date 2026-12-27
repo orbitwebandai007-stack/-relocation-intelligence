@@ -206,22 +206,9 @@ export type VerdictStatus =
 
 export interface VerdictPillar {
   label: string;
-  status: 'pass' | 'warning' | 'fail' | 'not_applicable' | 'unassessed';
+  status: 'pass' | 'warning' | 'fail';
   metric: string;
   detail: string;
-}
-
-export type EmergencyBufferPreference =
-  | { mode: 'none' }
-  | { mode: 'amount'; amount: number }
-  | { mode: 'months'; months: number };
-
-export interface LegacyVerdictSnapshot {
-  status: VerdictStatus;
-  badgeLabel: string;
-  headline: string;
-  rationale: string;
-  savedAt?: string;
 }
 
 export interface RelocationVerdict {
@@ -292,28 +279,6 @@ export interface SavedPlan {
   };
 }
 
-export interface ScenarioOverrideDecisions {
-  trans?: 'manual' | 'calculated';
-  rent?: 'manual' | 'calculated';
-  util?: 'manual' | 'calculated';
-  food?: 'manual' | 'calculated';
-  net?: 'manual' | 'calculated';
-}
-
-export interface AppliedScenarioBaselineSnapshot {
-  officeDays: number;
-  prop: string;
-  rent: number;
-  commute: number;
-  utilities: number;
-  food: number;
-  internet: number;
-  livingExpenses: number;
-  monthlySavings: number;
-  deposit: number;
-  nonRecoverableCost: number;
-}
-
 export interface AppliedScenario {
   officeDays: number; // 0..7 days per week (remote=0, hybrid=1-4, office=5, custom=6-7)
   baselineOfficeDays: number;
@@ -321,14 +286,6 @@ export interface AppliedScenario {
   housingLabel: string;
   annualRentIncreasePct: number;
   investmentReturnRate: number;
-  /** Optional Phase 2E advanced projection assumptions (conservative default 0%). */
-  annualSalaryGrowthPct?: number;
-  annualNonRentInflationPct?: number;
-  projectionDurationMonths?: number;
-  projectionModelVersion?: string;
-  accommodationInclusions?: AccommodationInclusions;
-  baselineSnapshot?: AppliedScenarioBaselineSnapshot;
-  overrideDecisions?: ScenarioOverrideDecisions;
   adjustedRent: number;
   adjustedCommute: number;
   adjustedCommuteFixed?: number;
@@ -347,10 +304,6 @@ export interface AppliedScenario {
   adjustedDeposit: number;
   wealth1Yr: number;
   wealth3Yr: number;
-  /** Separate contributions vs hypothetical growth for reproducible 3-year reporting. */
-  cumulativeContributions3Yr?: number;
-  hypotheticalInvestmentGrowth3Yr?: number;
-  netBenefitAfterRelocationCost3Yr?: number;
   monthlyDelta: number;
   appliedAt: string;
 }
@@ -401,18 +354,11 @@ export interface RelocationState {
   utilityDepositOverride?: number;
   travelTransitOverride?: number;
 
-  // Financial Safety & Readiness (Phase 2F)
-  availableSavings?: number; // User-provided accessible funds for relocation (undefined = unknown, 0 = ₹0)
-  emergencyBufferPreference?: EmergencyBufferPreference;
-  verdictModelVersion?: string;
-  legacyVerdictSnapshot?: LegacyVerdictSnapshot | null;
+  // Financial Safety & Readiness
+  availableSavings?: number; // User-provided liquid savings for relocation
 
-  // Long-Term Wealth Projection (Phase 2E)
-  investmentReturnRate?: number; // Default 0% conservative
-  annualRentIncreasePct?: number; // Default 0% conservative
-  annualSalaryGrowthPct?: number; // Default 0% conservative
-  annualNonRentInflationPct?: number; // Default 0% conservative
-  projectionModelVersion?: string;
+  // Long-Term Wealth Projection
+  investmentReturnRate?: number; // 6, 9, 12, or custom
 
   // Optional committed Step 08 What-if scenario (baseline overrides stay intact in `ov`)
   appliedScenario?: AppliedScenario | null;

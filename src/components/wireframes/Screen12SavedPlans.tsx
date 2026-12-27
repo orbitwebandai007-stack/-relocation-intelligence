@@ -655,31 +655,6 @@ export const Screen12SavedPlans: React.FC<WireframeScreenProps> = ({
                                 {plan.verdictLabel}
                               </span>
                             )}
-                            {plan.cashReadinessLabel && (
-                              <span
-                                className={`inline-flex items-center px-2 py-0.5 rounded-full border text-[10.5px] font-medium ${
-                                  plan.cashReadinessStatus === 'ready'
-                                    ? 'bg-[#ECF9E0] text-[#163300] border-[#CFE3BC]'
-                                    : plan.cashReadinessStatus === 'limited_buffer'
-                                    ? 'bg-[#FDF5D8] text-[#7A4F01] border-[#E7D8A8]'
-                                    : plan.cashReadinessStatus === 'shortfall'
-                                    ? 'bg-[#FDECEC] text-[#991B1B] border-[#F3C6C6]'
-                                    : 'bg-[#F4F5F0] text-[#626B60] border-[#D5DBD2]'
-                                }`}
-                              >
-                                {plan.cashReadinessLabel}
-                              </span>
-                            )}
-                            {plan.hasLegacyVerdict && (
-                              <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-[#F4F5F0] border border-[#D4DAD0] text-[#626B60] text-[10.5px] font-medium">
-                                Legacy verdict
-                              </span>
-                            )}
-                            {plan.hasLegacyProjection && (
-                              <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-[#F4F5F0] border border-[#D4DAD0] text-[#626B60] text-[10.5px] font-medium">
-                                Legacy projection
-                              </span>
-                            )}
                           </div>
                         ) : (
                           <div className="flex items-center gap-2 mt-1.5">

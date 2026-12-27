@@ -21,7 +21,6 @@ import {
 } from '../../data/businessHubMeta';
 import {
   GeocodedPlace,
-  getGeocodingErrorMessage,
   reverseGeocodeLocation,
   searchWorkplaces,
 } from '../../services/geocodingService';
@@ -71,8 +70,6 @@ export const Screen04WorkplaceSelect: React.FC<WireframeScreenProps> = ({
   const [isPinMode, setIsPinMode] = useState(false);
   const [pinDraft, setPinDraft] = useState<ManualPinDraft | null>(null);
   const reverseGeocodeAbortRef = useRef<AbortController | null>(null);
-  const searchAbortRef = useRef<AbortController | null>(null);
-  const searchSeqRef = useRef(0);
 
   // Mobile view switch (list vs map)
   const [mobileView, setMobileView] = useState<'list' | 'map'>('list');
@@ -98,8 +95,6 @@ export const Screen04WorkplaceSelect: React.FC<WireframeScreenProps> = ({
     setHasSearchedRemote(false);
     setIsPinMode(false);
     setPinDraft(null);
-    searchAbortRef.current?.abort();
-    reverseGeocodeAbortRef.current?.abort();
   }, [state.city, state.journeyStartedAt]);
 
   // Close search dropdown when clicking outside
@@ -137,51 +132,46 @@ export const Screen04WorkplaceSelect: React.FC<WireframeScreenProps> = ({
       }));
   }, [searchQuery, hubs]);
 
-  // Explicit search-on-submit via OpenStreetMap Nominatim (policy compliant: no keystroke autocomplete)
-  const runAddressSearch = async (rawQuery?: string) => {
-    const q = (rawQuery ?? searchQuery).trim();
+  // Debounced real geocoding search via OpenStreetMap Nominatim
+  useEffect(() => {
+    const q = searchQuery.trim();
     if (q.length < 2) {
       setRemoteResults([]);
-      setHasSearchedRemote(false);
+      setIsSearching(false);
       setSearchError(null);
+      setHasSearchedRemote(false);
       return;
     }
 
-    searchAbortRef.current?.abort();
     const controller = new AbortController();
-    searchAbortRef.current = controller;
-    const reqId = ++searchSeqRef.current;
-
-    setIsSearchOpen(true);
     setIsSearching(true);
     setSearchError(null);
 
-    try {
-      const results = await searchWorkplaces(q, state.city, controller.signal);
-      if (controller.signal.aborted || reqId !== searchSeqRef.current) return;
-      setRemoteResults(results);
-      setHasSearchedRemote(true);
-      setActiveResultIdx(-1);
-    } catch (err: any) {
-      if (controller.signal.aborted || err?.name === 'AbortError' || reqId !== searchSeqRef.current) {
-        return;
-      }
-      setRemoteResults([]);
-      setHasSearchedRemote(true);
-      setSearchError(getGeocodingErrorMessage(err));
-    } finally {
-      if (!controller.signal.aborted && reqId === searchSeqRef.current) {
+    const timer = window.setTimeout(async () => {
+      try {
+        const results = await searchWorkplaces(q, state.city, controller.signal);
+        if (!controller.signal.aborted) {
+          setRemoteResults(results);
+          setHasSearchedRemote(true);
+          setIsSearching(false);
+          setActiveResultIdx(-1);
+        }
+      } catch (err: any) {
+        if (controller.signal.aborted || err?.name === 'AbortError') return;
+        setRemoteResults([]);
+        setHasSearchedRemote(true);
+        setSearchError(
+          'Address search is temporarily unavailable. Pick a business hub below or place a pin on the map.'
+        );
         setIsSearching(false);
       }
-    }
-  };
+    }, 380);
 
-  useEffect(() => {
     return () => {
-      searchAbortRef.current?.abort();
-      reverseGeocodeAbortRef.current?.abort();
+      window.clearTimeout(timer);
+      controller.abort();
     };
-  }, []);
+  }, [searchQuery, state.city]);
 
   // Combined deduplicated results (local verified hubs first, then geocoded addresses)
   const combinedResults: GeocodedPlace[] = useMemo(() => {
@@ -347,21 +337,19 @@ export const Screen04WorkplaceSelect: React.FC<WireframeScreenProps> = ({
       return;
     }
 
-    if (e.key === 'ArrowDown' && combinedResults.length > 0) {
+    if (combinedResults.length === 0) return;
+
+    if (e.key === 'ArrowDown') {
       e.preventDefault();
       setActiveResultIdx((prev) => (prev + 1) % combinedResults.length);
-    } else if (e.key === 'ArrowUp' && combinedResults.length > 0) {
+    } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       setActiveResultIdx((prev) =>
         prev <= 0 ? combinedResults.length - 1 : prev - 1
       );
-    } else if (e.key === 'Enter') {
+    } else if (e.key === 'Enter' && activeResultIdx >= 0) {
       e.preventDefault();
-      if (activeResultIdx >= 0 && combinedResults[activeResultIdx]) {
-        handleSelectSearchResult(combinedResults[activeResultIdx]);
-      } else {
-        void runAddressSearch();
-      }
+      handleSelectSearchResult(combinedResults[activeResultIdx]);
     }
   };
 
@@ -448,56 +436,48 @@ export const Screen04WorkplaceSelect: React.FC<WireframeScreenProps> = ({
               <label htmlFor="workplace-search-input" className="sr-only">
                 Search office address or business park
               </label>
-              <div className="relative flex items-center gap-2">
-                <div className="relative flex-1 flex items-center">
-                  <Search
-                    className="w-[17px] h-[17px] text-[var(--ww-text-secondary,#626B60)] absolute left-3.5 pointer-events-none"
-                    strokeWidth={1.8}
+              <div className="relative flex items-center">
+                <Search
+                  className="w-[17px] h-[17px] text-[var(--ww-text-secondary,#626B60)] absolute left-3.5 pointer-events-none"
+                  strokeWidth={1.8}
+                  aria-hidden="true"
+                />
+                <input
+                  ref={searchInputRef}
+                  id="workplace-search-input"
+                  type="text"
+                  role="combobox"
+                  aria-expanded={showDropdown}
+                  aria-controls="workplace-search-listbox"
+                  aria-autocomplete="list"
+                  value={searchQuery}
+                  onFocus={() => {
+                    if (searchQuery.trim().length >= 2) {
+                      setIsSearchOpen(true);
+                    }
+                  }}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setIsSearchOpen(true);
+                  }}
+                  onKeyDown={handleSearchKeyDown}
+                  placeholder="Search office address or business park"
+                  className="w-full h-[46px] pl-10 pr-10 rounded-[12px] bg-white border border-[#D5DBD2] text-[14px] text-[var(--ww-text-primary,#162117)] placeholder:text-[var(--ww-text-secondary,#626B60)]/85 focus:outline-none focus:border-[var(--ww-forest,#163300)] focus:ring-2 focus:ring-[var(--ww-forest,#163300)]/12 transition-colors"
+                />
+                {isSearching ? (
+                  <Loader2
+                    className="w-4 h-4 animate-spin text-[var(--ww-text-secondary,#626B60)] absolute right-3.5"
                     aria-hidden="true"
                   />
-                  <input
-                    ref={searchInputRef}
-                    id="workplace-search-input"
-                    type="text"
-                    role="combobox"
-                    aria-expanded={showDropdown}
-                    aria-controls="workplace-search-listbox"
-                    aria-autocomplete="list"
-                    value={searchQuery}
-                    onFocus={() => {
-                      if (searchQuery.trim().length >= 2) {
-                        setIsSearchOpen(true);
-                      }
-                    }}
-                    onChange={(e) => {
-                      const next = e.target.value;
-                      setSearchQuery(next);
-                      setHasSearchedRemote(false);
-                      setSearchError(null);
-                      setActiveResultIdx(-1);
-                      if (next.trim().length < 2) {
-                        searchAbortRef.current?.abort();
-                        setRemoteResults([]);
-                        setIsSearching(false);
-                        setIsSearchOpen(false);
-                      } else {
-                        setIsSearchOpen(true);
-                      }
-                    }}
-                    onKeyDown={handleSearchKeyDown}
-                    placeholder="Office address or business park"
-                    className="w-full h-[46px] pl-10 pr-9 rounded-[12px] bg-white border border-[#D5DBD2] text-[14px] text-[var(--ww-text-primary,#162117)] placeholder:text-[var(--ww-text-secondary,#626B60)]/85 focus:outline-none focus:border-[var(--ww-forest,#163300)] focus:ring-2 focus:ring-[var(--ww-forest,#163300)]/12 transition-colors"
-                  />
-                  {searchQuery && !isSearching && (
+                ) : (
+                  searchQuery && (
                     <button
                       type="button"
                       onClick={() => {
-                        searchAbortRef.current?.abort();
                         setSearchQuery('');
                         setRemoteResults([]);
                         setSearchError(null);
                         setHasSearchedRemote(false);
-                        setIsSearching(false);
                         setIsSearchOpen(false);
                         searchInputRef.current?.focus();
                       }}
@@ -506,24 +486,9 @@ export const Screen04WorkplaceSelect: React.FC<WireframeScreenProps> = ({
                     >
                       <X className="w-4 h-4" />
                     </button>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void runAddressSearch()}
-                  disabled={isSearching || searchQuery.trim().length < 2}
-                  className="h-[46px] px-4 rounded-[12px] bg-[var(--ww-forest,#163300)] hover:bg-[#1E4400] disabled:bg-[#E5E8E2] disabled:text-[var(--ww-text-secondary,#626B60)] text-white text-[13.5px] font-semibold shrink-0 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ww-forest,#163300)]/40"
-                >
-                  {isSearching ? (
-                    <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-                  ) : (
-                    <span>Search</span>
-                  )}
-                </button>
+                  )
+                )}
               </div>
-              <p className="mt-1.5 text-[11.5px] text-[var(--ww-text-secondary,#626B60)]">
-                Type to filter hubs, or press Enter / Search to look up any address in {displayCityName}.
-              </p>
 
               {/* Search Results Dropdown */}
               {showDropdown && (
@@ -578,45 +543,20 @@ export const Screen04WorkplaceSelect: React.FC<WireframeScreenProps> = ({
                     </ul>
                   )}
 
-                  {!isSearching &&
-                    !hasSearchedRemote &&
-                    !searchError &&
-                    combinedResults.length === 0 && (
-                      <div className="px-4 py-3.5 text-[12.5px] text-[var(--ww-text-secondary,#626B60)] flex items-center justify-between gap-2">
-                        <span>No local hub matched “{searchQuery.trim()}”.</span>
-                        <button
-                          type="button"
-                          onClick={() => void runAddressSearch()}
-                          className="font-semibold text-[var(--ww-forest,#163300)] hover:underline whitespace-nowrap cursor-pointer"
-                        >
-                          Search address
-                        </button>
-                      </div>
-                    )}
-
                   {!isSearching && searchError && combinedResults.length === 0 && (
                     <div className="p-4 space-y-2.5">
                       <div className="flex items-start gap-2 text-[12.5px] text-[#9A3412]">
                         <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                         <span>{searchError}</span>
                       </div>
-                      <div className="flex flex-wrap items-center gap-3">
-                        <button
-                          type="button"
-                          onClick={() => void runAddressSearch()}
-                          className="text-[12.5px] font-semibold text-[var(--ww-forest,#163300)] hover:underline cursor-pointer"
-                        >
-                          Retry search
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleTogglePinMode}
-                          className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--ww-forest,#163300)] hover:underline cursor-pointer"
-                        >
-                          <MapPinPlus className="w-3.5 h-3.5" />
-                          <span>Place pin on map</span>
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={handleTogglePinMode}
+                        className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--ww-forest,#163300)] hover:underline cursor-pointer"
+                      >
+                        <MapPinPlus className="w-3.5 h-3.5" />
+                        <span>Place pin manually on the map</span>
+                      </button>
                     </div>
                   )}
 
@@ -626,7 +566,7 @@ export const Screen04WorkplaceSelect: React.FC<WireframeScreenProps> = ({
                     combinedResults.length === 0 && (
                       <div className="p-4 space-y-2">
                         <p className="text-[13px] font-medium text-[var(--ww-text-primary,#162117)]">
-                          No matching locations found in {displayCityName}
+                          No matching locations found
                         </p>
                         <p className="text-[12px] text-[var(--ww-text-secondary,#626B60)]">
                           Try a nearby landmark or business park, or place your exact office pin on the map.
@@ -696,7 +636,6 @@ export const Screen04WorkplaceSelect: React.FC<WireframeScreenProps> = ({
               >
                 {hubs.map((hub) => {
                   const isSelected = !selectedCustomWp && selectedHubName === hub.name;
-                  const isHovered = !isSelected && hoveredHubName === hub.name;
                   return (
                     <button
                       key={hub.id}
@@ -712,8 +651,6 @@ export const Screen04WorkplaceSelect: React.FC<WireframeScreenProps> = ({
                       className={`w-full px-4 py-3.5 text-left flex items-center justify-between gap-3 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--ww-forest,#163300)]/45 cursor-pointer ${
                         isSelected
                           ? 'bg-[var(--ww-lime-soft,#ECF9E0)]/60'
-                          : isHovered
-                          ? 'bg-[var(--ww-surface-secondary,#F4F5F0)]'
                           : 'bg-white hover:bg-[var(--ww-surface-secondary,#F4F5F0)]/65'
                       }`}
                     >
@@ -793,7 +730,6 @@ export const Screen04WorkplaceSelect: React.FC<WireframeScreenProps> = ({
             isPinMode={isPinMode}
             pinDraft={pinDraft}
             onSelectHub={handleSelectHub}
-            onHoverHub={setHoveredHubName}
             onTogglePinMode={handleTogglePinMode}
             onPlacePin={handlePlacePin}
             onConfirmPin={handleConfirmPin}

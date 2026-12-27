@@ -5,7 +5,6 @@ import {
 } from './salaryCalculator';
 import { areCommuteAssumptionsEqual } from './commuteCalculator';
 import { areAccommodationInclusionsEqual } from './expenseCalculator';
-import { areEmergencyBufferPreferencesEqual } from './verdictCalculator';
 
 export const NAV_STORAGE_KEY = 'ri_nav_state';
 export const COMPARE_SELECTION_STORAGE_KEY = 'ri_compare_selection';
@@ -301,9 +300,7 @@ export function applyStateUpdateWithInvalidation(
     shouldResetCompletion = true;
   }
 
-  // 8. Upfront relocation overrides & projection assumptions changed directly
-  // Note: availableSavings & emergencyBufferPreference update Cash Readiness independently
-  // without invalidating unrelated What-if scenarios (Phase 2F).
+  // 8. Upfront relocation overrides changed directly
   const upfrontOverrideKeys: Array<keyof RelocationState> = [
     'depositMonthsOverride',
     'brokerageOverride',
@@ -311,11 +308,8 @@ export function applyStateUpdateWithInvalidation(
     'setupOverride',
     'utilityDepositOverride',
     'travelTransitOverride',
+    'availableSavings',
     'investmentReturnRate',
-    'annualRentIncreasePct',
-    'annualSalaryGrowthPct',
-    'annualNonRentInflationPct',
-    'projectionModelVersion',
   ];
   const upfrontChanged =
     !cityChanged &&
@@ -325,35 +319,8 @@ export function applyStateUpdateWithInvalidation(
         updates[key] !== prev[key]
     );
   if (upfrontChanged) {
-    const onlyProjectionChanged =
-      !upfrontOverrideKeys
-        .slice(0, 6)
-        .some(
-          (key) =>
-            Object.prototype.hasOwnProperty.call(updates, key) &&
-            updates[key] !== prev[key]
-        );
-    invalidationReasons.push(
-      onlyProjectionChanged
-        ? 'projection assumptions were updated'
-        : 'upfront relocation costs were updated'
-    );
+    invalidationReasons.push('upfront relocation costs were updated');
     shouldResetCompletion = true;
-  }
-
-  // Track non-scenario-invalidating cash readiness edits cleanly
-  const bufferPrefChanged =
-    Object.prototype.hasOwnProperty.call(updates, 'emergencyBufferPreference') &&
-    !areEmergencyBufferPreferencesEqual(
-      prev.emergencyBufferPreference,
-      updates.emergencyBufferPreference
-    );
-  const fundsChanged =
-    Object.prototype.hasOwnProperty.call(updates, 'availableSavings') &&
-    updates.availableSavings !== prev.availableSavings;
-  if (bufferPrefChanged || fundsChanged) {
-    // Cash readiness recomputes live without clearing appliedScenario
-    next.lastUpdatedAt = nowIso;
   }
 
   next.ov = nextOv;

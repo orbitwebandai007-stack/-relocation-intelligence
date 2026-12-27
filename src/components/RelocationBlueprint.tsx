@@ -446,18 +446,6 @@ export const RelocationBlueprint: React.FC<RelocationBlueprintProps> = ({
                     badge: 'bg-rose-100 text-[#BE123C]',
                     icon: XCircle,
                   },
-                  not_applicable: {
-                    border: 'border-slate-200',
-                    bg: 'bg-white',
-                    badge: 'bg-slate-100 text-slate-700',
-                    icon: Info,
-                  },
-                  unassessed: {
-                    border: 'border-slate-200',
-                    bg: 'bg-white',
-                    badge: 'bg-slate-100 text-slate-700',
-                    icon: HelpCircle,
-                  },
                 }[pillar.status];
 
                 const Icon = pillarColor.icon;
@@ -1205,7 +1193,7 @@ export const RelocationBlueprint: React.FC<RelocationBlueprintProps> = ({
             <div className="p-3 bg-[#F8F9F7] rounded-xl border border-[#E5EAE5] text-[10px] text-[#5F6A63] flex items-start gap-2">
               <Info className="w-4 h-4 text-[#5F6A63] shrink-0 mt-0.5" />
               <span>
-                <strong>Methodology Disclaimer:</strong> Projections illustrate hypothetical wealth accumulation using end-of-month contributions and effective monthly compounding ((1 + r)^(1/12) − 1) at {effectiveCagr}% p.a., applied only to positive accumulated balances. Does not represent a guaranteed investment return or advice. Market volatility, inflation, fees, and taxes are not modeled and will affect actual returns.
+                <strong>Methodology Disclaimer:</strong> Projections illustrate theoretical wealth accumulation assuming steady monthly SIP investing at {effectiveCagr}% p.a. CAGR. Does not represent a guaranteed investment return or advice. Market volatility, inflation, and tax brackets will affect actual returns.
               </span>
             </div>
           </div>

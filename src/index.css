@@ -134,501 +134,6 @@
   border-top-color: #FFFFFF !important;
 }
 
-.maplibregl-popup-anchor-bottom .maplibregl-popup-tip {
-  border-top-color: #FFFFFF !important;
-}
-
-.maplibregl-popup-anchor-top .maplibregl-popup-tip {
-  border-bottom-color: #FFFFFF !important;
-}
-
-/* Attribution legibility */
-.maplibregl-ctrl-attrib {
-  font-size: 10.5px !important;
-  line-height: 1.3 !important;
-  background: rgba(255, 255, 255, 0.9) !important;
-  color: #475548 !important;
-  border-radius: 9999px !important;
-  margin: 0 0 8px 8px !important;
-  box-shadow: 0 1px 4px rgba(22, 33, 23, 0.08);
-}
-
-.maplibregl-ctrl-attrib a {
-  color: #163300 !important;
-}
-
-/* Guarantee MapLibre retains exclusive control over marker element positioning */
-.maplibregl-marker {
-  position: absolute;
-  top: 0;
-  left: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  transition: opacity 0.2s;
-  will-change: transform;
-}
-
-/* Outer MapLibre marker wrapper — NEVER set position:relative, display:inline-block, transform, or transitions */
-.ww-map-marker-outer {
-  position: absolute;
-  top: 0;
-  left: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  pointer-events: auto;
-  white-space: nowrap;
-  width: max-content;
-}
-
-/* Workplace Hub selectable pill (fixed dimensions across default/hover/selected states) */
-.ww-hub-marker-inner {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 5px 11px 5px 8px;
-  border-radius: 9999px;
-  border: 1.5px solid #D5DBD2;
-  background-color: #FFFFFF;
-  color: #162117;
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1;
-  white-space: nowrap;
-  cursor: pointer;
-  box-sizing: border-box;
-  box-shadow: 0 2px 8px rgba(22, 33, 23, 0.14), 0 1px 2px rgba(22, 33, 23, 0.08);
-  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
-}
-
-.ww-hub-marker-inner:focus-visible {
-  outline: 2px solid #163300;
-  outline-offset: 2px;
-}
-
-.ww-hub-marker-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 9999px;
-  background-color: #4E5B4B;
-  flex-shrink: 0;
-  transition: background-color 140ms ease;
-}
-
-.ww-hub-marker-inner.is-hovered {
-  border-color: #163300;
-  background-color: #ECF9E0;
-  color: #163300;
-  box-shadow: 0 0 0 3px rgba(159, 232, 112, 0.44), 0 4px 12px rgba(22, 51, 0, 0.18);
-}
-
-.ww-hub-marker-inner.is-hovered .ww-hub-marker-dot {
-  background-color: #163300;
-}
-
-.ww-hub-marker-inner.is-selected {
-  background-color: #163300;
-  border-color: #163300;
-  color: #FFFFFF;
-  box-shadow: 0 0 0 4px rgba(159, 232, 112, 0.5), 0 6px 18px -4px rgba(22, 51, 0, 0.36);
-}
-
-.ww-hub-marker-inner.is-selected .ww-hub-marker-dot {
-  background-color: #9FE870;
-}
-
-/* Confirmed Workplace Pin (distinct anchored office marker) */
-.ww-workplace-pin {
-  display: inline-flex;
-  flex-direction: column;
-  align-items: center;
-  pointer-events: auto;
-}
-
-.ww-workplace-pin-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 11px 5px 6px;
-  border-radius: 9999px;
-  background-color: #163300;
-  color: #FFFFFF;
-  border: 1.5px solid #163300;
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-  font-size: 11.5px;
-  font-weight: 600;
-  line-height: 1;
-  white-space: nowrap;
-  box-shadow: 0 0 0 3px rgba(159, 232, 112, 0.42), 0 6px 16px rgba(22, 51, 0, 0.28);
-}
-
-.ww-workplace-pin.is-discovery .ww-workplace-pin-pill {
-  background-color: #9FE870;
-  color: #163300;
-  border-color: #163300;
-}
-
-.ww-workplace-pin-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 9999px;
-  background-color: #9FE870;
-  flex-shrink: 0;
-}
-
-.ww-workplace-pin-icon.is-forest {
-  background-color: #163300;
-}
-
-.ww-workplace-pin-tip {
-  width: 0;
-  height: 0;
-  border-left: 5px solid transparent;
-  border-right: 5px solid transparent;
-  border-top: 7px solid #163300;
-  margin-top: -1px;
-}
-
-/* Manual Draft Pin (temporary draggable pin anchored at bottom tip) */
-.ww-draft-pin {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  cursor: grab;
-}
-
-.ww-draft-pin.is-dragging {
-  cursor: grabbing;
-}
-
-.ww-draft-pin-head {
-  width: 28px;
-  height: 28px;
-  border-radius: 9999px;
-  background-color: #163300;
-  border: 3px solid #9FE870;
-  box-shadow: 0 6px 18px rgba(22, 51, 0, 0.35);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.ww-draft-pin-core {
-  width: 7px;
-  height: 7px;
-  border-radius: 9999px;
-  background-color: #FFFFFF;
-}
-
-.ww-draft-pin-tip {
-  width: 0;
-  height: 0;
-  border-left: 5px solid transparent;
-  border-right: 5px solid transparent;
-  border-top: 10px solid #163300;
-  margin-top: -2px;
-}
-
-/* Neighbourhood Discovery Pill Marker (stable dimensions & anchor across all states) */
-.ww-area-marker-inner {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 10px 4px 4px;
-  border-radius: 9999px;
-  border: 1.5px solid #D5DBD2;
-  background-color: #FFFFFF;
-  color: #162117;
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1;
-  white-space: nowrap;
-  cursor: pointer;
-  box-sizing: border-box;
-  box-shadow: 0 2px 8px rgba(22, 33, 23, 0.14), 0 1px 2px rgba(22, 33, 23, 0.08);
-  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
-}
-
-.ww-area-marker-inner:focus-visible {
-  outline: 2px solid #163300;
-  outline-offset: 2px;
-}
-
-.ww-area-marker-rank {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 9999px;
-  background-color: #F4F5F0;
-  color: #162117;
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-  flex-shrink: 0;
-  transition: background-color 140ms ease, color 140ms ease;
-}
-
-.ww-area-marker-rent {
-  font-variant-numeric: tabular-nums;
-}
-
-.ww-area-marker-caution {
-  display: none;
-  position: absolute;
-  top: -5px;
-  left: -4px;
-  align-items: center;
-  justify-content: center;
-  width: 14px;
-  height: 14px;
-  border-radius: 9999px;
-  background-color: #B42318;
-  color: #FFFFFF;
-  border: 1.5px solid #FFFFFF;
-  font-size: 9px;
-  font-weight: 800;
-  line-height: 1;
-  pointer-events: none;
-}
-
-.ww-area-marker-shortlist {
-  display: none;
-  position: absolute;
-  top: -4px;
-  right: -4px;
-  width: 10px;
-  height: 10px;
-  border-radius: 9999px;
-  background-color: #163300;
-  border: 1.5px solid #FFFFFF;
-  pointer-events: none;
-}
-
-.ww-area-marker-inner.is-over-budget {
-  border-color: #DCABA8;
-}
-
-.ww-area-marker-inner.is-shortlisted {
-  background-color: #ECF9E0;
-  color: #163300;
-  border-color: #163300;
-  box-shadow: 0 2px 10px rgba(22, 51, 0, 0.16);
-}
-
-.ww-area-marker-inner.is-shortlisted .ww-area-marker-rank {
-  background-color: #163300;
-  color: #FFFFFF;
-}
-
-.ww-area-marker-inner.is-hovered {
-  background-color: #163300;
-  color: #FFFFFF;
-  border-color: #163300;
-  box-shadow: 0 0 0 3px rgba(159, 232, 112, 0.42), 0 4px 14px rgba(22, 51, 0, 0.22);
-}
-
-.ww-area-marker-inner.is-hovered .ww-area-marker-rank {
-  background-color: #9FE870;
-  color: #163300;
-}
-
-.ww-area-marker-inner.is-expanded {
-  background-color: #163300;
-  color: #FFFFFF;
-  border-color: #163300;
-  box-shadow: 0 0 0 3px rgba(159, 232, 112, 0.46), 0 6px 18px rgba(22, 51, 0, 0.26);
-}
-
-.ww-area-marker-inner.is-expanded .ww-area-marker-rank {
-  background-color: #9FE870;
-  color: #163300;
-}
-
-.ww-area-marker-inner.is-preferred {
-  background-color: #163300;
-  color: #FFFFFF;
-  border-color: #163300;
-  box-shadow: 0 0 0 4px rgba(159, 232, 112, 0.56), 0 8px 20px rgba(22, 51, 0, 0.28);
-}
-
-.ww-area-marker-inner.is-preferred .ww-area-marker-rank {
-  background-color: #9FE870;
-  color: #163300;
-}
-
-/* Compact accessible popup card */
-.ww-compact-popup .maplibregl-popup-content {
-  border-radius: 14px !important;
-  border: 1px solid #D5DBD2 !important;
-  box-shadow: 0 12px 28px -8px rgba(22, 51, 0, 0.22), 0 2px 6px rgba(22, 33, 23, 0.08) !important;
-  width: 248px !important;
-  max-width: min(268px, 86vw) !important;
-}
-
-.ww-map-popup-card {
-  padding: 12px 13px;
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-  color: #162117;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.ww-map-popup-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.ww-map-popup-title-wrap {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.ww-map-popup-title {
-  margin: 0;
-  font-size: 13.5px;
-  font-weight: 700;
-  line-height: 1.25;
-  color: #162117;
-}
-
-.ww-map-popup-badge {
-  display: inline-flex;
-  align-self: flex-start;
-  font-size: 10.5px;
-  font-weight: 600;
-  line-height: 1;
-  padding: 3px 7px;
-  border-radius: 9999px;
-}
-
-.ww-map-popup-badge.is-within {
-  background-color: #ECF9E0;
-  color: #163300;
-}
-
-.ww-map-popup-badge.is-tight {
-  background-color: #FEF3C7;
-  color: #92400E;
-}
-
-.ww-map-popup-badge.is-over {
-  background-color: #FEE4E2;
-  color: #B42318;
-}
-
-.ww-map-popup-close {
-  width: 24px;
-  height: 24px;
-  border-radius: 9999px;
-  border: 0;
-  background: transparent;
-  color: #626B60;
-  font-size: 18px;
-  line-height: 1;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.ww-map-popup-close:hover {
-  background-color: #F4F5F0;
-  color: #162117;
-}
-
-.ww-map-popup-metrics {
-  display: grid;
-  grid-template-columns: 1fr 1.2fr;
-  gap: 8px;
-  padding-top: 8px;
-  border-top: 1px solid #EAEDE8;
-}
-
-.ww-map-popup-metric-label {
-  display: block;
-  font-size: 10.5px;
-  color: #626B60;
-  margin-bottom: 2px;
-}
-
-.ww-map-popup-metric-val {
-  display: block;
-  font-size: 12px;
-  font-weight: 600;
-  color: #162117;
-  font-variant-numeric: tabular-nums;
-}
-
-.ww-map-popup-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.ww-map-popup-btn-secondary,
-.ww-map-popup-btn-primary {
-  flex: 1;
-  height: 32px;
-  border-radius: 9999px;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease;
-}
-
-.ww-map-popup-btn-secondary {
-  border: 1px solid #D5DBD2;
-  background-color: #FFFFFF;
-  color: #162117;
-}
-
-.ww-map-popup-btn-secondary:hover {
-  background-color: #F4F5F0;
-}
-
-.ww-map-popup-btn-primary {
-  border: 1px solid #163300;
-  background-color: #163300;
-  color: #FFFFFF;
-}
-
-.ww-map-popup-btn-primary.is-selected {
-  background-color: #9FE870;
-  color: #163300;
-  border-color: #163300;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .ww-hub-marker-inner,
-  .ww-hub-marker-dot,
-  .ww-area-marker-inner,
-  .ww-area-marker-rank,
-  .ww-draft-pin,
-  .radar-ring,
-  .radar-ring-amber {
-    transition: none !important;
-    animation: none !important;
-  }
-}
-
-
 @keyframes radarPulse {
   0% {
     transform: scale(0.9);
@@ -672,7 +177,7 @@
   pointer-events: none;
 }
 
-/* Unified Locality Map Marker Pill (never override MapLibre transform!) */
+/* Unified Locality Map Marker Pill */
 .locality-marker-pin {
   display: inline-flex;
   align-items: center;
@@ -680,18 +185,19 @@
   background: #FFFFFF;
   padding: 4px 11px 4px 5px;
   border-radius: 9999px;
-  border: 1.5px solid #D5DBD2;
+  border: 1px solid #D5DBD2;
   box-shadow: 0 2px 8px rgba(22, 33, 23, 0.14), 0 1px 2px rgba(22, 33, 23, 0.08);
   font-family: 'Inter', sans-serif;
   color: #162117;
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+  transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
   pointer-events: auto;
 }
 
 .locality-marker-pin:hover,
 .locality-marker-pin.is-hovered {
+  transform: translateY(-2px) scale(1.05);
   border-color: #163300;
   box-shadow: 0 0 0 3px rgba(159, 232, 112, 0.45), 0 6px 16px rgba(22, 51, 0, 0.22);
   z-index: 999 !important;
@@ -702,6 +208,7 @@
   color: #FFFFFF;
   border-color: #163300;
   box-shadow: 0 0 0 4px rgba(159, 232, 112, 0.48), 0 8px 20px rgba(22, 51, 0, 0.28);
+  transform: translateY(-2px) scale(1.06);
   z-index: 1000 !important;
 }
 
@@ -764,6 +271,7 @@
 }
 
 .custom-office-marker {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -795,8 +303,9 @@
   flex-shrink: 0;
 }
 
-/* Unified Double Pill Marker when Office and Locality overlap (never override MapLibre position/transform!) */
+/* Unified Double Pill Marker when Office and Locality overlap */
 .custom-double-pill {
+  position: relative;
   display: inline-flex;
   align-items: stretch;
   border-radius: 9999px;
@@ -811,18 +320,20 @@
   pointer-events: auto;
   overflow: hidden;
   z-index: 1005 !important;
-  transition: box-shadow 0.14s ease;
+  transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.18s ease;
   cursor: pointer;
 }
 
 .custom-double-pill:hover,
 .custom-double-pill.is-hovered {
+  transform: translateY(-2px) scale(1.03);
   box-shadow: 0 0 0 4px rgba(159, 232, 112, 0.55), 0 8px 24px rgba(22, 51, 0, 0.36);
 }
 
 .custom-double-pill.is-active {
   border-color: #163300;
   box-shadow: 0 0 0 4px rgba(159, 232, 112, 0.55), 0 8px 24px rgba(22, 51, 0, 0.34);
+  transform: translateY(-2px) scale(1.04);
 }
 
 .custom-double-pill-office {
@@ -886,6 +397,7 @@
   background-color: #37526D;
   border: 1.5px solid #FFFFFF;
   border-radius: 3px;
+  transform: translate(-50%, -50%) rotate(45deg);
   box-shadow: 0 2px 5px rgba(0,0,0,0.15);
   cursor: pointer;
 }

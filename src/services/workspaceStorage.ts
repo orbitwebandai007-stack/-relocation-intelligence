@@ -4,7 +4,6 @@ import {
   computeRelocationFinancials,
 } from './financialEngine';
 import { RelocationState } from '../types';
-import { ProjectionAssumptions } from './projectionCalculator';
 
 export const SAVED_PLANS_STORAGE_KEY = 'ri_completed_reports';
 export const MAX_SAVED_PLANS = 25;
@@ -51,30 +50,12 @@ export interface WorkspacePlanSummary {
   nonRecoverableCost: number | null;
   recoveryMonths: number | null;
   commuteMin: number | null;
-  verdictTone: 'favourable' | 'balanced' | 'challenging' | 'unavailable' | null;
+  verdictTone: 'favourable' | 'balanced' | 'challenging' | null;
   verdictLabel: string | null;
-  verdictModelVersion?: string;
-  hasLegacyVerdict?: boolean;
-  legacyVerdictLabel?: string | null;
-  cashReadinessStatus?: 'ready' | 'limited_buffer' | 'shortfall' | 'unknown' | null;
-  cashReadinessLabel?: string | null;
-  fundingShortfall?: number | null;
-  availableFunds?: number | null;
-  bufferAssessed?: boolean;
-  bufferShortfall?: number | null;
   hasAppliedScenario: boolean;
   salarySourceShortTag?: string;
   salaryIsUserProvided?: boolean;
   salaryIsLegacyEstimate?: boolean;
-  // Phase 2E 3-year projection fields (null for incomplete or unavailable legacy plans)
-  projection3YrBalance: number | null;
-  projection3YrContributions: number | null;
-  projection3YrGrowth: number | null;
-  projection3YrNetAfterRelocationCost: number | null;
-  projectionCurrentCity3YrBalance: number | null;
-  projectionModelVersion?: string;
-  projectionAssumptions?: ProjectionAssumptions | null;
-  hasLegacyProjection?: boolean;
 }
 
 export const ASSESSMENT_STEP_NAMES: Record<number, string> = {
@@ -285,19 +266,7 @@ function buildIncompleteSummary(
     commuteMin: null,
     verdictTone: null,
     verdictLabel: null,
-    cashReadinessStatus: null,
-    cashReadinessLabel: null,
-    fundingShortfall: null,
-    availableFunds: null,
-    bufferAssessed: false,
-    bufferShortfall: null,
     hasAppliedScenario: Boolean(snap.appliedScenario),
-    projection3YrBalance: null,
-    projection3YrContributions: null,
-    projection3YrGrowth: null,
-    projection3YrNetAfterRelocationCost: null,
-    projectionCurrentCity3YrBalance: null,
-    projectionAssumptions: null,
   };
 }
 
@@ -352,39 +321,10 @@ function deriveCompletedSummary(
       : null,
     verdictTone: financials.verdictTone,
     verdictLabel: financials.verdictLabel,
-    verdictModelVersion: financials.verdictModelVersion,
-    hasLegacyVerdict: financials.hasLegacyVerdict,
-    legacyVerdictLabel: financials.legacyVerdictLabel,
-    cashReadinessStatus: financials.verdict?.cashReadiness.status ?? 'unknown',
-    cashReadinessLabel: financials.verdict?.cashReadiness.label ?? 'Cash readiness unknown',
-    fundingShortfall: financials.verdict?.cashReadiness.fundingShortfall ?? null,
-    availableFunds: financials.verdict?.cashReadiness.availableFunds ?? null,
-    bufferAssessed: financials.verdict?.cashReadiness.bufferAssessed ?? false,
-    bufferShortfall: financials.verdict?.cashReadiness.bufferShortfall ?? null,
     hasAppliedScenario: financials.hasAppliedScenario,
     salarySourceShortTag: financials.salary.shortTag,
     salaryIsUserProvided: financials.salary.isUserProvided,
     salaryIsLegacyEstimate: financials.salary.isLegacyEstimate,
-    projection3YrBalance:
-      financials.projections.hasLegacyProjection &&
-      financials.projections.legacyWealth3Yr !== null
-        ? financials.projections.legacyWealth3Yr
-        : financials.projections.effective.endingBalance,
-    projection3YrContributions: financials.projections.hasLegacyProjection
-      ? financials.appliedScenario?.cumulativeContributions3Yr ?? null
-      : financials.projections.effective.cumulativeContributions,
-    projection3YrGrowth: financials.projections.hasLegacyProjection
-      ? financials.appliedScenario?.hypotheticalInvestmentGrowth3Yr ?? null
-      : financials.projections.effective.hypotheticalInvestmentGrowth,
-    projection3YrNetAfterRelocationCost: financials.projections.hasLegacyProjection
-      ? financials.appliedScenario?.netBenefitAfterRelocationCost3Yr ?? null
-      : financials.projections.effective.netAfterNonRefundableCost,
-    projectionCurrentCity3YrBalance: financials.projections.hasLegacyProjection
-      ? null
-      : financials.projections.currentCity.endingBalance,
-    projectionModelVersion: financials.projections.modelVersion,
-    projectionAssumptions: financials.projections.assumptions,
-    hasLegacyProjection: financials.projections.hasLegacyProjection,
   };
 }
 
@@ -653,30 +593,6 @@ export interface DetailedPlanMetrics {
   benchmarkVersion?: string;
   inclusionsApplied?: boolean;
   depositLegalNote?: string;
-  // Phase 2E projection metadata
-  annualSalaryGrowthPct: number;
-  annualNonRentInflationPct: number;
-  annualInvestmentReturnPct: number;
-  projectionDurationMonths: number;
-  projectionModelVersion: string;
-  hasLegacyProjection: boolean;
-  projection3YrBalance: number | null;
-  projection3YrContributions: number | null;
-  projection3YrGrowth: number | null;
-  projection3YrNetAfterRelocationCost: number | null;
-  projectionCurrentCity3YrBalance: number | null;
-  projectionAssumptions: ProjectionAssumptions | null;
-  // Phase 2F verdict & cash readiness metadata
-  verdictModelVersion: string;
-  hasLegacyVerdict: boolean;
-  legacyVerdictLabel: string | null;
-  cashReadinessStatus: 'ready' | 'limited_buffer' | 'shortfall' | 'unknown';
-  cashReadinessLabel: string;
-  fundingShortfall: number | null;
-  availableFunds: number | null;
-  bufferAssessed: boolean;
-  bufferTargetAmount: number | null;
-  bufferShortfall: number | null;
 }
 
 const COMPARE_HOUSING_LABELS: Record<string, string> = {
@@ -823,39 +739,5 @@ export function deriveDetailedPlanMetrics(
     benchmarkVersion: financials.assumptions.benchmarkVersion,
     inclusionsApplied: financials.assumptions.inclusionsApplied,
     depositLegalNote: financials.assumptions.depositLegalNote,
-    annualSalaryGrowthPct: financials.projections.assumptions.annualSalaryGrowthPct,
-    annualNonRentInflationPct: financials.projections.assumptions.annualNonRentInflationPct,
-    annualInvestmentReturnPct: financials.projections.assumptions.annualInvestmentReturnPct,
-    projectionDurationMonths: financials.projections.assumptions.durationMonths,
-    projectionModelVersion: financials.projections.modelVersion,
-    hasLegacyProjection: financials.projections.hasLegacyProjection,
-    projection3YrBalance:
-      financials.projections.hasLegacyProjection &&
-      financials.projections.legacyWealth3Yr !== null
-        ? financials.projections.legacyWealth3Yr
-        : financials.projections.effective.endingBalance,
-    projection3YrContributions: financials.projections.hasLegacyProjection
-      ? financials.appliedScenario?.cumulativeContributions3Yr ?? null
-      : financials.projections.effective.cumulativeContributions,
-    projection3YrGrowth: financials.projections.hasLegacyProjection
-      ? financials.appliedScenario?.hypotheticalInvestmentGrowth3Yr ?? null
-      : financials.projections.effective.hypotheticalInvestmentGrowth,
-    projection3YrNetAfterRelocationCost: financials.projections.hasLegacyProjection
-      ? financials.appliedScenario?.netBenefitAfterRelocationCost3Yr ?? null
-      : financials.projections.effective.netAfterNonRefundableCost,
-    projectionCurrentCity3YrBalance: financials.projections.hasLegacyProjection
-      ? null
-      : financials.projections.currentCity.endingBalance,
-    projectionAssumptions: financials.projections.assumptions,
-    verdictModelVersion: financials.verdictModelVersion,
-    hasLegacyVerdict: financials.hasLegacyVerdict,
-    legacyVerdictLabel: financials.legacyVerdictLabel,
-    cashReadinessStatus: financials.verdict?.cashReadiness.status ?? 'unknown',
-    cashReadinessLabel: financials.verdict?.cashReadiness.label ?? 'Cash readiness unknown',
-    fundingShortfall: financials.verdict?.cashReadiness.fundingShortfall ?? null,
-    availableFunds: financials.verdict?.cashReadiness.availableFunds ?? null,
-    bufferAssessed: financials.verdict?.cashReadiness.bufferAssessed ?? false,
-    bufferTargetAmount: financials.verdict?.cashReadiness.bufferTargetAmount ?? null,
-    bufferShortfall: financials.verdict?.cashReadiness.bufferShortfall ?? null,
   };
 }

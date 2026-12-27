@@ -10,6 +10,7 @@ import {
   List as ListIcon,
   Minimize2,
   X,
+  AlertCircle,
 } from 'lucide-react';
 import { AssessmentHeader } from '../assessment/AssessmentHeader';
 import { ActiveRouteStatus, DiscoveryMap } from '../assessment/DiscoveryMap';
@@ -148,7 +149,6 @@ export const Screen07NeighbourhoodDiscovery: React.FC<WireframeScreenProps> = ({
     areaName: '',
     route: null,
   });
-  const [routeRetrySignal, setRouteRetrySignal] = useState(0);
 
   const cardRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const listContainerRef = useRef<HTMLDivElement | null>(null);
@@ -186,17 +186,12 @@ export const Screen07NeighbourhoodDiscovery: React.FC<WireframeScreenProps> = ({
           return b.sc - a.sc;
       }
     });
-  }, [scoredNeighbourhoods, sortBy, state.resolvedRoute]);
+  }, [scoredNeighbourhoods, sortBy]);
 
   const preferredArea = useMemo(
     () => (preferredId !== null ? sortedList.find((n) => n.i === preferredId) || null : null),
     [sortedList, preferredId]
   );
-
-  const preferredHiddenByFilter = useMemo(() => {
-    if (preferredId === null || preferredArea !== null) return null;
-    return scoredNeighbourhoods.find((n) => n.i === preferredId) || null;
-  }, [preferredId, preferredArea, scoredNeighbourhoods]);
 
   const inspectedArea = useMemo(
     () => (expandedAreaId !== null ? sortedList.find((n) => n.i === expandedAreaId) || null : null),
@@ -329,32 +324,21 @@ export const Screen07NeighbourhoodDiscovery: React.FC<WireframeScreenProps> = ({
     return (
       <div className="px-4 py-2.5 bg-[var(--ww-lime-soft,#ECF9E0)] border-t border-[#C7DFB2] flex items-center justify-between gap-3 text-[12px]">
         <div className="min-w-0 truncate text-[var(--ww-forest,#163300)]">
-          <span className="font-semibold">
-            {isFallback ? 'Estimated connection:' : 'Active road route:'}
-          </span>{' '}
+          <span className="font-semibold">Active commute route:</span>{' '}
           <span className="font-medium">
             {areaLabel} → {wpShortName}
           </span>
         </div>
-        <div className="shrink-0 flex items-center gap-2 text-[var(--ww-forest,#163300)] tabular-nums whitespace-nowrap">
+        <div className="shrink-0 flex items-center gap-1.5 text-[var(--ww-forest,#163300)] tabular-nums whitespace-nowrap">
           {isRouteLoading ? (
             <>
               <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-              <span>Loading route…</span>
+              <span>Calculating route…</span>
             </>
           ) : isFallback ? (
-            <>
-              <span className="text-[11.5px] font-medium text-[#B45309]">
-                Road route unavailable · ~{roadKm} km est.
-              </span>
-              <button
-                type="button"
-                onClick={() => setRouteRetrySignal((n) => n + 1)}
-                className="text-[11.5px] font-semibold underline hover:no-underline cursor-pointer"
-              >
-                Retry
-              </button>
-            </>
+            <span className="text-[11.5px] font-medium">
+              Route unavailable · ~{roadKm} km est.
+            </span>
           ) : (
             <span className="font-medium">
               {roadKm} km · ~{estMin} min est.
@@ -511,20 +495,6 @@ export const Screen07NeighbourhoodDiscovery: React.FC<WireframeScreenProps> = ({
                 You can shortlist up to {MAX_SHORTLIST} neighbourhoods for comparison. Remove one to add another.
               </p>
             )}
-            {preferredHiddenByFilter && (
-              <p role="status" className="mt-2 text-[11.5px] text-[#626B60] flex items-center justify-between gap-2">
-                <span>
-                  Selected area ({preferredHiddenByFilter.a[0].split('·')[0].trim()}) is hidden by current filters.
-                </span>
-                <button
-                  type="button"
-                  onClick={handleBack}
-                  className="font-semibold text-[#163300] underline cursor-pointer shrink-0"
-                >
-                  Adjust filters
-                </button>
-              </p>
-            )}
           </div>
 
           {/* Independently Scrollable Neighbourhood Cards */}
@@ -593,8 +563,6 @@ export const Screen07NeighbourhoodDiscovery: React.FC<WireframeScreenProps> = ({
                         ? 'bg-[var(--ww-lime-soft,#ECF9E0)]/85 border-[var(--ww-forest,#163300)]'
                         : isPreferred
                         ? 'bg-[var(--ww-lime-soft,#ECF9E0)]/35 border-[var(--ww-forest,#163300)]/60 hover:border-[var(--ww-forest,#163300)]'
-                        : hoveredAreaId === area.i
-                        ? 'bg-[var(--ww-surface-secondary,#F4F5F0)] border-[var(--ww-forest,#163300)]/55'
                         : 'bg-white border-[#D5DBD2] hover:border-[#9CA698]'
                     }`}
                   >
@@ -936,22 +904,7 @@ export const Screen07NeighbourhoodDiscovery: React.FC<WireframeScreenProps> = ({
             onMarkerHover={setHoveredAreaId}
             onRouteLoaded={onRouteLoaded}
             onRouteStatusChange={setRouteStatus}
-            onSelectPreferred={handleSelectPreferred}
-            onViewDetails={(id) => {
-              setExpandedAreaId(id);
-              setIsExpandedMap(false);
-              setMobileView('list');
-              window.setTimeout(() => {
-                const el = cardRefs.current.get(id);
-                if (el) el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-              }, 80);
-            }}
-            onClosePopup={() => setExpandedAreaId(null)}
-            officeDaysPerWeek={state.officeDaysPerWeek}
-            resolvedRoute={state.resolvedRoute}
             showExpandControl={true}
-            showPopup={mobileView !== 'map'}
-            routeRetrySignal={routeRetrySignal}
           />
 
           {/* Compact mobile preview card when a marker is tapped in mobile Map view */}
@@ -997,6 +950,13 @@ export const Screen07NeighbourhoodDiscovery: React.FC<WireframeScreenProps> = ({
             </div>
           )}
 
+          {/* Subtle route unavailable notice inside Expanded Map view */}
+          {isExpandedMap && routeStatus.status === 'fallback' && activeRouteArea && (
+            <div className="hidden lg:flex items-center gap-2 absolute bottom-6 left-4 z-20 px-3 py-2 rounded-full bg-white/95 border border-[#D5DBD2] shadow-sm text-[12px] text-[#626B60]">
+              <AlertCircle className="w-3.5 h-3.5 text-[#B45309] shrink-0" />
+              <span>Road route unavailable — showing estimated corridor line</span>
+            </div>
+          )}
         </section>
       </div>
 

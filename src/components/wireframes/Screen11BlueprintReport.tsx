@@ -28,7 +28,6 @@ import {
 } from '../../services/financialEngine';
 import { generateBlueprintPdf } from '../../services/blueprintPdfService';
 import { upsertSavedPlan } from '../../services/workspaceStorage';
-import { VERDICT_MODEL_VERSION } from '../../services/verdictCalculator';
 
 const SHORT_HOUSING: Record<string, string> = {
   b1: '1 BHK',
@@ -148,11 +147,13 @@ export const Screen11BlueprintReport: React.FC<WireframeScreenProps> = ({
   const officeDaysLabel = financials.effective.officeDaysLabel;
   const annualRentIncreasePct = financials.assumptions.annualRentIncreasePct;
 
-  // Single source of truth: centralised verdict-v2 output from financialEngine
-  const activeVerdict = financials.verdict;
-  const cashReadiness = activeVerdict?.cashReadiness ?? null;
-  const verdictTone: 'favourable' | 'balanced' | 'challenging' | 'unavailable' =
-    activeVerdict?.attractivenessTone ?? 'unavailable';
+  // Map existing verdict status to the three required Stitch tones (no invented fallback)
+  const verdictTone: 'favourable' | 'balanced' | 'challenging' =
+    verdict.status === 'highly_favourable'
+      ? 'favourable'
+      : verdict.status === 'high_financial_risk'
+      ? 'challenging'
+      : 'balanced';
 
   const verdictStyle = {
     favourable: {
@@ -160,53 +161,161 @@ export const Screen11BlueprintReport: React.FC<WireframeScreenProps> = ({
       badge: 'bg-[#9FE870] text-[#163300]',
       accent: 'text-[#163300]',
       divider: 'border-[#CFE3BC]',
-      label: activeVerdict?.attractivenessLabel ?? 'Highly favourable',
+      label: 'Financially favourable',
     },
     balanced: {
       panel: 'bg-[#FDF5D8] border-[#7A4F01]',
       badge: 'bg-[#7A4F01] text-white',
       accent: 'text-[#7A4F01]',
       divider: 'border-[#E7D8A8]',
-      label: activeVerdict?.attractivenessLabel ?? 'Marginal improvement',
+      label: 'Balanced outcome',
     },
     challenging: {
       panel: 'bg-[#FDECEC] border-[#991B1B]',
       badge: 'bg-[#991B1B] text-white',
       accent: 'text-[#991B1B]',
       divider: 'border-[#F3C6C6]',
-      label: activeVerdict?.attractivenessLabel ?? 'Financially challenging',
-    },
-    unavailable: {
-      panel: 'bg-[#F4F5F0] border-[#D5DBD2]',
-      badge: 'bg-[#626B60] text-white',
-      accent: 'text-[#626B60]',
-      divider: 'border-[#D5DBD2]',
-      label: 'Incomplete assessment',
+      label: 'Financially challenging',
     },
   }[verdictTone];
 
-  const cashReadinessBadgeClass =
-    cashReadiness?.status === 'ready'
-      ? 'bg-[#ECF9E0] text-[#163300] border-[#CFE3BC]'
-      : cashReadiness?.status === 'limited_buffer'
-      ? 'bg-[#FDF5D8] text-[#7A4F01] border-[#E7D8A8]'
-      : cashReadiness?.status === 'shortfall'
-      ? 'bg-[#FDECEC] text-[#991B1B] border-[#F3C6C6]'
-      : 'bg-[#F4F5F0] text-[#626B60] border-[#D5DBD2]';
+  // Dynamic advantages & trade-offs grounded strictly in real calculated metrics
+  const advantages = useMemo(() => {
+    const items: string[] = [];
+    if (savingsDeltaMonthly > 0) {
+      items.push(
+        `Monthly savings increase by ${formatINR(savingsDeltaMonthly)} (${formatINR(annualSavingsDelta)}/year est.).`
+      );
+    }
+    if (savingsRateDeltaPts !== null && savingsRateDeltaPts > 0) {
+      items.push(
+        `Your savings rate improves from ${formatDisplayRate(currentSavingsRate)} to ${formatDisplayRate(destSavingsRate)} (${formatSignedPts(savingsRateDeltaPts)}).`
+      );
+    } else if (destSavingsRate !== null && Math.round(destSavingsRate) >= 28 && savingsDeltaMonthly >= 0) {
+      items.push(
+        `Strong ${formatDisplayRate(destSavingsRate)} projected savings rate preserves long-term financial headroom.`
+      );
+    }
+    const rentRatio =
+      destTakeHome > 0
+        ? Math.round((effectiveExpensesBreakdown.rent / destTakeHome) * 100)
+        : 0;
+    if (destTakeHome > 0 && rentRatio <= 30) {
+      items.push(
+        `Estimated rent (${formatINR(effectiveExpensesBreakdown.rent)}/mo) stays at ${rentRatio}% of monthly take-home pay.`
+      );
+    }
+    if (isFullyRemote) {
+      items.push('Fully remote arrangement eliminates regular office commute trips.');
+    } else if (isCommuteWithinLimit) {
+      items.push(
+        `~${commuteMin}-minute one-way ${transportShort.toLowerCase()} commute fits within your ${maxAcceptableCommute}-minute limit.`
+      );
+    }
+    if (applied && applied.monthlyDelta > 0) {
+      items.push(
+        `Your applied What-if scenario improves monthly savings by ${formatSignedINR(applied.monthlyDelta)} vs. baseline.`
+      );
+    }
+    if (items.length === 0) {
+      items.push(
+        `Estimated take-home salary in ${currentCityData.name} is ${formatINR(destTakeHome)}/mo with ${formatINR(effectiveExpensesBreakdown.rent)}/mo rent.`
+      );
+    }
+    return items.slice(0, 4);
+  }, [
+    savingsDeltaMonthly,
+    annualSavingsDelta,
+    savingsRateDeltaPts,
+    currentSavingsRate,
+    destSavingsRate,
+    destTakeHome,
+    effectiveExpensesBreakdown.rent,
+    isCommuteWithinLimit,
+    commuteMin,
+    transportShort,
+    maxAcceptableCommute,
+    applied,
+    currentCityData.name,
+  ]);
 
-  const advantages = activeVerdict?.advantages ?? [
-    'Assessment is incomplete — complete salary details in Step 03 to evaluate advantages.',
-  ];
-  const tradeOffs = activeVerdict?.tradeOffs ?? [
-    'Destination monthly take-home income is missing or zero.',
-  ];
+  const tradeOffs = useMemo(() => {
+    const items: string[] = [];
+    if (savingsDeltaMonthly < 0) {
+      items.push(
+        `Monthly savings fall by ${formatINR(Math.abs(savingsDeltaMonthly))} (${formatINR(Math.abs(annualSavingsDelta))}/year est.).`
+      );
+    }
+    if (destSavings < 0) {
+      items.push(
+        `Projected monthly shortfall of ${formatINR(Math.abs(destSavings))}/mo — expenses exceed take-home pay.`
+      );
+    }
+    if (refundableDeposit > 0) {
+      items.push(
+        `${formatINR(refundableDeposit)} remains temporarily locked in a refundable ${effectiveMovingCosts.depositMonths}-month security deposit.`
+      );
+    }
+    if (nonRecoverableCost > 0) {
+      items.push(
+        `${formatINR(nonRecoverableCost)} in brokerage, moving and setup fees is non-refundable${
+          recoveryMonths === null ? ' and cannot be recovered under negative savings delta.' : '.'
+        }`
+      );
+    }
+    if (livingExpensesDelta > 0) {
+      items.push(
+        `Monthly living expenses rise by ${formatINR(livingExpensesDelta)}/mo, with ~${annualRentIncreasePct}% annual rent escalations.`
+      );
+    } else if (annualRentIncreasePct > 0) {
+      items.push(
+        `Lease renewals assume ~${annualRentIncreasePct}% annual rent escalation in Year 2 and Year 3.`
+      );
+    }
+    if (!isCommuteWithinLimit) {
+      items.push(
+        `Estimated ~${commuteMin}-minute one-way commute exceeds your ${maxAcceptableCommute}-minute comfort limit.`
+      );
+    }
+    return items.slice(0, 4);
+  }, [
+    savingsDeltaMonthly,
+    annualSavingsDelta,
+    destSavings,
+    refundableDeposit,
+    effectiveMovingCosts.depositMonths,
+    nonRecoverableCost,
+    recoveryMonths,
+    livingExpensesDelta,
+    annualRentIncreasePct,
+    isCommuteWithinLimit,
+    commuteMin,
+    maxAcceptableCommute,
+  ]);
+
   const mostSignificantAdvantage =
-    activeVerdict?.mostSignificantAdvantage ??
-    'Complete salary details in Step 03 to identify potential financial advantages.';
+    savingsDeltaMonthly > 0
+      ? `${formatSignedINR(savingsDeltaMonthly)}/mo in estimated savings${
+          isFullyRemote
+            ? ' with fully remote flexibility.'
+            : isCommuteWithinLimit
+            ? ` alongside a ~${commuteMin}-minute commute to ${activeWp.name}.`
+            : '.'
+        }`
+      : isFullyRemote
+      ? 'Fully remote setup with ₹0 variable office commute cost.'
+      : isCommuteWithinLimit
+      ? `~${commuteMin}-minute commute to ${activeWp.name} within your ${maxAcceptableCommute}-minute preference.`
+      : `Access to ${neighbourhoodName}, ${currentCityData.name} with ${formatINR(destTakeHome)}/mo estimated take-home pay.`;
+
   const mostSignificantTradeOff =
-    activeVerdict?.mostSignificantTradeOff ??
-    'Destination monthly take-home income is missing or zero.';
-  const recommendations = activeVerdict?.recommendations ?? [];
+    destSavings < 0
+      ? `Monthly shortfall of ${formatINR(Math.abs(destSavings))}/mo plus ${formatINR(totalDay1Cash)} required upfront.`
+      : savingsDeltaMonthly < 0
+      ? `${formatINR(Math.abs(savingsDeltaMonthly))}/mo lower savings compared with ${originCity}, plus ${formatINR(totalDay1Cash)} upfront.`
+      : !isCommuteWithinLimit
+      ? `~${commuteMin}-minute one-way commute exceeds your ${maxAcceptableCommute}-minute limit, plus ${formatINR(totalDay1Cash)} upfront.`
+      : `${formatINR(totalDay1Cash)} required upfront, including ${formatINR(refundableDeposit)} locked in a refundable ${effectiveMovingCosts.depositMonths}-month deposit.`;
 
   // Save plan & unsaved-change tracking
   const currentPlanFingerprint = useMemo(
@@ -230,8 +339,6 @@ export const Screen11BlueprintReport: React.FC<WireframeScreenProps> = ({
         brokerageOverride: state.brokerageOverride,
         moversOverride: state.moversOverride,
         setupOverride: state.setupOverride,
-        availableSavings: state.availableSavings,
-        emergencyBufferPreference: state.emergencyBufferPreference,
       }),
     [
       state.city,
@@ -304,7 +411,6 @@ export const Screen11BlueprintReport: React.FC<WireframeScreenProps> = ({
 
   // Baseline comparison disclosure when Step 08 scenario is applied
   const [showBaselineCompare, setShowBaselineCompare] = useState(false);
-  const [showProjectionMethodology, setShowProjectionMethodology] = useState(false);
 
   // Review assumptions quick-jump menu
   const [reviewMenuOpen, setReviewMenuOpen] = useState(false);
@@ -398,14 +504,9 @@ export const Screen11BlueprintReport: React.FC<WireframeScreenProps> = ({
         sunkCost: nonRecoverableCost,
         deposit: refundableDeposit,
         recoveryMonths,
-        verdictStatus: activeVerdict?.status ?? 'marginal_gain',
+        verdictStatus: verdict.status,
         verdictLabel: verdictStyle.label,
-        verdictHeadline:
-          activeVerdict?.headline ??
-          'Complete salary details to generate a relocation verdict.',
-        verdictModelVersion: financials.verdictModelVersion,
-        cashReadinessStatus: cashReadiness?.status ?? 'unknown',
-        cashReadinessLabel: cashReadiness?.label ?? 'Cash readiness unknown',
+        verdictHeadline: verdict.headline,
         appliedScenario: applied,
         customOverrides: state.ov,
         blueprint: {
@@ -432,9 +533,7 @@ export const Screen11BlueprintReport: React.FC<WireframeScreenProps> = ({
             ? 'text-[#163300] bg-[#ECF9E0]'
             : verdictTone === 'balanced'
             ? 'text-[#7A4F01] bg-[#FDF5D8]'
-            : verdictTone === 'challenging'
-            ? 'text-[#991B1B] bg-[#FDECEC]'
-            : 'text-[#626B60] bg-[#F4F5F0]',
+            : 'text-[#991B1B] bg-[#FDECEC]',
         stage: 'Step 9 of 9',
         progress: 100,
         stateSnapshot: nextStateSnapshot,
@@ -651,16 +750,7 @@ export const Screen11BlueprintReport: React.FC<WireframeScreenProps> = ({
                 <div>
                   <span className="font-semibold">Applied What-if scenario active:</span>{' '}
                   <span className="text-[#3F5928]">
-                    {officeDaysLabel} · {applied.housingLabel} · {applied.annualRentIncreasePct}% rent esc
-                    {(applied.annualSalaryGrowthPct ?? 0) !== 0
-                      ? ` · ${applied.annualSalaryGrowthPct}% salary growth`
-                      : ''}
-                    {(applied.annualNonRentInflationPct ?? 0) !== 0
-                      ? ` · ${applied.annualNonRentInflationPct}% non-rent infl`
-                      : ''}
-                    {applied.investmentReturnRate !== 0
-                      ? ` · ${applied.investmentReturnRate}% p.a. return`
-                      : ''}
+                    {officeDaysLabel} · {applied.housingLabel} · {applied.annualRentIncreasePct}% annual rent increase
                   </span>
                 </div>
                 <button
@@ -707,29 +797,7 @@ export const Screen11BlueprintReport: React.FC<WireframeScreenProps> = ({
           )}
         </header>
 
-        {/* Legacy Verdict Model Notice */}
-        {financials.hasLegacyVerdict && (
-          <div className="rounded-xl border border-[#D5DBD2] bg-[#F4F5F0] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-[12.5px] text-[#162117]">
-            <span>
-              <strong>Legacy verdict preserved:</strong> This saved plan records an earlier verdict
-              {financials.legacyVerdictLabel ? ` (“${financials.legacyVerdictLabel}”)` : ''}. Live figures below reflect the updated {VERDICT_MODEL_VERSION} model.
-            </span>
-            <button
-              type="button"
-              onClick={() =>
-                onUpdateState({
-                  verdictModelVersion: VERDICT_MODEL_VERSION,
-                  legacyVerdictSnapshot: null,
-                })
-              }
-              className="px-3.5 py-1.5 rounded-full border border-[#163300] text-[12px] font-semibold text-[#163300] hover:bg-[#163300] hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Update to latest verdict model
-            </button>
-          </div>
-        )}
-
-        {/* Automated Relocation Verdict Panel (Dimension A: Financial Attractiveness) */}
+        {/* Automated Relocation Verdict Panel (09.01 / 09.02 / 09.03) */}
         <section
           aria-label="Automated relocation verdict"
           className={`rounded-2xl border p-6 sm:p-8 ${verdictStyle.panel}`}
@@ -742,13 +810,6 @@ export const Screen11BlueprintReport: React.FC<WireframeScreenProps> = ({
                 >
                   {verdictStyle.label}
                 </span>
-                {cashReadiness && (
-                  <span
-                    className={`inline-flex items-center px-2.5 py-1 rounded-full border text-[11px] font-semibold ${cashReadinessBadgeClass}`}
-                  >
-                    {cashReadiness.label}
-                  </span>
-                )}
                 <span className="text-[12px] text-[#626B60] font-medium">
                   {originCity} → {currentCityData.name}
                   {state.annualLpa ? ` · ₹${state.annualLpa} LPA` : ''}
@@ -756,13 +817,11 @@ export const Screen11BlueprintReport: React.FC<WireframeScreenProps> = ({
               </div>
 
               <h2 className="text-[24px] sm:text-[28px] font-bold tracking-[-0.02em] leading-[1.2] text-[#162117] mt-4">
-                {activeVerdict?.headline ??
-                  'Complete your salary details to generate a relocation verdict'}
+                {verdict.headline}
               </h2>
 
               <p className="text-[13.5px] text-[#4B5847] mt-3 leading-relaxed">
-                {activeVerdict?.rationale ??
-                  'Destination monthly take-home pay is missing or zero, so savings, savings rate, and expense recovery cannot be reliably assessed.'}
+                {verdict.rationale}
               </p>
             </div>
 
@@ -773,12 +832,10 @@ export const Screen11BlueprintReport: React.FC<WireframeScreenProps> = ({
               <div
                 className={`text-[32px] sm:text-[36px] font-bold tracking-[-0.03em] leading-none mt-1.5 tabular-nums ${verdictStyle.accent}`}
               >
-                {activeVerdict ? formatSignedINR(savingsDeltaMonthly) : '—'}
+                {formatSignedINR(savingsDeltaMonthly)}
               </div>
               <span className="text-[12px] text-[#626B60] mt-1.5 block tabular-nums">
-                {activeVerdict
-                  ? `${formatSignedINR(annualSavingsDelta)} per year (est.)`
-                  : 'Incomplete inputs'}
+                {formatSignedINR(annualSavingsDelta)} per year (est.)
               </span>
             </div>
           </div>
@@ -804,126 +861,6 @@ export const Screen11BlueprintReport: React.FC<WireframeScreenProps> = ({
             </div>
           </div>
         </section>
-
-        {/* Dimension B: Cash Readiness (Independent from Financial Attractiveness) */}
-        {cashReadiness && (
-          <section
-            aria-labelledby="ww-cash-readiness-heading"
-            className="bg-white border border-[#EAEDE8] rounded-2xl p-6 sm:p-7 space-y-5"
-          >
-            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-              <div>
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <h2
-                    id="ww-cash-readiness-heading"
-                    className="text-[16px] font-semibold text-[#162117]"
-                  >
-                    Cash readiness
-                  </h2>
-                  <span
-                    className={`inline-flex items-center px-2.5 py-0.5 rounded-full border text-[11px] font-semibold ${cashReadinessBadgeClass}`}
-                  >
-                    {cashReadiness.label}
-                  </span>
-                </div>
-                <p className="text-[13px] text-[#626B60] mt-1 leading-relaxed">
-                  {cashReadiness.detail}
-                </p>
-              </div>
-              {cashReadiness.status === 'unknown' && (
-                <button
-                  type="button"
-                  onClick={() => onNavigate(5)}
-                  className="px-4 py-1.5 rounded-full border border-[#163300] text-[12px] font-semibold text-[#163300] hover:bg-[#163300] hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer self-start"
-                >
-                  Add available funds
-                </button>
-              )}
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-4 border-t border-[#EAEDE8] tabular-nums">
-              <div>
-                <span className="text-[11px] text-[#626B60] block">Available relocation funds</span>
-                <span className="text-[15px] font-semibold text-[#162117] mt-0.5 block">
-                  {cashReadiness.availableFunds !== null
-                    ? formatINR(cashReadiness.availableFunds)
-                    : 'Not provided'}
-                </span>
-              </div>
-              <div>
-                <span className="text-[11px] text-[#626B60] block">Total upfront requirement</span>
-                <span className="text-[15px] font-semibold text-[#162117] mt-0.5 block">
-                  {formatINR(cashReadiness.totalUpfrontCash)}
-                </span>
-              </div>
-              <div>
-                <span className="text-[11px] text-[#626B60] block">Refundable locked capital</span>
-                <span className="text-[15px] font-semibold text-[#162117] mt-0.5 block">
-                  {formatINR(cashReadiness.totalRecoverableCapital)}
-                </span>
-              </div>
-              <div>
-                <span className="text-[11px] text-[#626B60] block">Non-refundable expenses</span>
-                <span className="text-[15px] font-semibold text-[#162117] mt-0.5 block">
-                  {formatINR(cashReadiness.nonRefundableCost)}
-                </span>
-              </div>
-            </div>
-
-            {(cashReadiness.fundingShortfall !== null ||
-              cashReadiness.remainingAfterUpfront !== null ||
-              cashReadiness.bufferAssessed) && (
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-4 border-t border-[#EAEDE8] text-[12.5px] tabular-nums">
-                {cashReadiness.fundingShortfall !== null && cashReadiness.fundingShortfall > 0 && (
-                  <div>
-                    <span className="text-[#626B60] block">Funding shortfall</span>
-                    <span className="font-semibold text-[#991B1B]">
-                      {formatINR(cashReadiness.fundingShortfall)} needed
-                    </span>
-                  </div>
-                )}
-                {cashReadiness.remainingAfterUpfront !== null && (
-                  <div>
-                    <span className="text-[#626B60] block">Remaining after upfront costs</span>
-                    <span
-                      className={`font-semibold ${
-                        cashReadiness.remainingAfterUpfront < 0
-                          ? 'text-[#991B1B]'
-                          : 'text-[#163300]'
-                      }`}
-                    >
-                      {formatSignedINR(cashReadiness.remainingAfterUpfront)}
-                    </span>
-                  </div>
-                )}
-                <div>
-                  <span className="text-[#626B60] block">Emergency buffer assessment</span>
-                  <span className="font-semibold text-[#162117]">
-                    {cashReadiness.bufferAssessed && cashReadiness.bufferTargetAmount !== null
-                      ? `${formatINR(cashReadiness.bufferTargetAmount)}${
-                          cashReadiness.bufferPreference.mode === 'months'
-                            ? ` (${cashReadiness.bufferPreference.months} mo est.)`
-                            : ''
-                        }${
-                          cashReadiness.bufferShortfall !== null && cashReadiness.bufferShortfall > 0
-                            ? ` · ${formatINR(cashReadiness.bufferShortfall)} short`
-                            : cashReadiness.availableFunds !== null &&
-                              (cashReadiness.fundingShortfall ?? 0) === 0
-                            ? ' · Covered'
-                            : ''
-                        }`
-                      : 'Not assessed (no buffer set)'}
-                  </span>
-                </div>
-              </div>
-            )}
-
-            <p className="text-[11.5px] text-[#626B60] leading-relaxed">
-              {cashReadiness.upfrontScopeDisclosure}{' '}
-              {cashReadiness.bufferAssessed ? cashReadiness.bufferExpenseBasisNote : ''}
-            </p>
-          </section>
-        )}
 
         {/* Four Decision Pillars */}
         <section aria-labelledby="ww-pillars-heading" className="space-y-4">
@@ -1035,19 +972,14 @@ export const Screen11BlueprintReport: React.FC<WireframeScreenProps> = ({
               </div>
             </article>
 
-            {/* Pillar 3: Relocation expense recovery */}
+            {/* Pillar 3: Upfront relocation costs */}
             <article className="bg-white border border-[#EAEDE8] rounded-2xl p-6 flex flex-col justify-between">
               <div className="flex items-start justify-between gap-3">
                 <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#626B60]">
-                  Relocation expense recovery
+                  Upfront relocation costs
                 </span>
                 <span className="text-[12.5px] font-semibold text-[#162117] tabular-nums">
-                  {activeVerdict?.pillars.liquidity.metric ??
-                    (nonRecoverableCost === 0
-                      ? '₹0 to recover'
-                      : recoveryMonths !== null
-                      ? `~${recoveryMonths} mo`
-                      : 'No recovery')}
+                  {recoveryMonths !== null ? `~${recoveryMonths} mo recovery` : 'No payback'}
                 </span>
               </div>
 
@@ -1056,8 +988,14 @@ export const Screen11BlueprintReport: React.FC<WireframeScreenProps> = ({
               </div>
 
               <p className="text-[12.5px] text-[#626B60] mt-3 leading-relaxed tabular-nums">
-                {activeVerdict?.pillars.liquidity.detail ??
-                  `${formatINR(refundableDeposit)} temporarily locked refundable deposit and ${formatINR(nonRecoverableCost)} non-refundable relocation expenses.`}
+                <strong className="text-[#162117] font-medium">
+                  {formatINR(refundableDeposit)}
+                </strong>{' '}
+                temporarily locked refundable deposit and{' '}
+                <strong className="text-[#162117] font-medium">
+                  {formatINR(nonRecoverableCost)}
+                </strong>{' '}
+                non-refundable relocation expenses.
               </p>
             </article>
 
@@ -1132,58 +1070,6 @@ export const Screen11BlueprintReport: React.FC<WireframeScreenProps> = ({
             </ul>
           </article>
         </section>
-
-        {/* Actionable Recommendations */}
-        {recommendations.length > 0 && (
-          <section
-            aria-labelledby="ww-recommendations-heading"
-            className="bg-white border border-[#EAEDE8] rounded-2xl p-6 space-y-4"
-          >
-            <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-1">
-              <h2
-                id="ww-recommendations-heading"
-                className="text-[15.5px] font-semibold text-[#162117]"
-              >
-                Recommended next actions
-              </h2>
-              <span className="text-[11.5px] text-[#626B60]">
-                Options to explore based on your current inputs
-              </span>
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {recommendations.map((rec) => (
-                <div
-                  key={rec.id}
-                  className="rounded-xl border border-[#EAEDE8] bg-[#F8FAF6] p-4 flex flex-col justify-between gap-3"
-                >
-                  <div>
-                    <h3 className="text-[13px] font-semibold text-[#162117]">
-                      {rec.title}
-                    </h3>
-                    <p className="text-[12px] text-[#626B60] mt-1 leading-relaxed">
-                      {rec.detail}
-                    </p>
-                  </div>
-                  {rec.targetScreen && rec.actionLabel && (
-                    <button
-                      type="button"
-                      onClick={() => onNavigate(rec.targetScreen!)}
-                      className="self-start inline-flex items-center gap-1 text-[12px] font-semibold text-[#163300] underline underline-offset-2 hover:opacity-75 cursor-pointer"
-                    >
-                      <span>{rec.actionLabel}</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
-            {activeVerdict?.heuristicNote && (
-              <p className="text-[11px] text-[#626B60] pt-1">
-                {activeVerdict.heuristicNote}
-              </p>
-            )}
-          </section>
-        )}
 
         {/* Your Relocation Blueprint */}
         <section
@@ -1299,151 +1185,10 @@ export const Screen11BlueprintReport: React.FC<WireframeScreenProps> = ({
             <span className="text-[#626B60] shrink-0">Financial assumptions</span>
             <span className="font-medium text-[#162117] sm:text-right tabular-nums">
               {formatINR(currentTakeHome)} current take-home · {effectiveMovingCosts.depositMonths}-mo deposit ({financials.assumptions.isCustomDepositMonths ? 'custom' : 'planning est.'}) · {annualRentIncreasePct}% annual rent escalation
-              {financials.assumptions.annualSalaryGrowthPct !== 0
-                ? ` · ${financials.assumptions.annualSalaryGrowthPct}% salary growth`
-                : ''}
-              {financials.assumptions.annualNonRentInflationPct !== 0
-                ? ` · ${financials.assumptions.annualNonRentInflationPct}% non-rent infl`
-                : ''}
-              {financials.assumptions.annualInvestmentReturnPct !== 0
-                ? ` · ${financials.assumptions.annualInvestmentReturnPct}% p.a. hypothetical return`
-                : ''}
               {financials.assumptions.inclusionsApplied ? ' · PG/shared inclusions applied' : ''}
               {financials.assumptions.isLegacyBenchmark ? ' · Legacy living estimates' : ''}
               {applied ? ` · Scenario: ${officeDaysLabel}, ${applied.housingLabel}` : ''}
             </span>
-          </div>
-
-          {/* 3-year projected savings outlook (Phase 2E shared engine) */}
-          <div className="mt-5 rounded-xl border border-[#EAEDE8] bg-[#FAFBF9] p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="text-[13.5px] font-semibold text-[#162117]">
-                  3-year projected savings outlook
-                </h3>
-                <p className="text-[12px] text-[#626B60]">
-                  {financials.projections.hasLegacyProjection
-                    ? 'Legacy saved projection preserved — open What-if scenarios to opt in to the latest model.'
-                    : '36-month illustrative estimate separating savings contributions from hypothetical investment growth.'}
-                </p>
-              </div>
-              {financials.projections.hasLegacyProjection && (
-                <button
-                  type="button"
-                  onClick={() => onNavigate(10)}
-                  className="px-3 py-1.5 rounded-full border border-[#D4DAD0] bg-white text-[12px] font-medium text-[#163300] hover:bg-[#F4F5F0] cursor-pointer"
-                >
-                  Review in What-if
-                </button>
-              )}
-            </div>
-
-            {financials.projections.hasLegacyProjection &&
-            financials.projections.legacyWealth3Yr !== null ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[12.5px] tabular-nums">
-                <div className="rounded-lg bg-white border border-[#EAEDE8] p-3">
-                  <span className="text-[#626B60] block text-[11.5px]">
-                    Saved legacy 3-year projection
-                  </span>
-                  <span className="font-semibold text-[#162117] text-[16px]">
-                    {formatINR(financials.projections.legacyWealth3Yr)}
-                  </span>
-                </div>
-                <div className="rounded-lg bg-white border border-[#EAEDE8] p-3">
-                  <span className="text-[#626B60] block text-[11.5px]">
-                    Contributions vs. growth breakdown
-                  </span>
-                  <span className="font-medium text-[#626B60] text-[13px]">
-                    Unavailable (legacy model)
-                  </span>
-                </div>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-[12.5px] tabular-nums">
-                <div className="rounded-lg bg-white border border-[#EAEDE8] p-3">
-                  <span className="text-[#626B60] block text-[11.5px]">
-                    Destination 3-year balance
-                  </span>
-                  <span
-                    className={`font-semibold text-[15px] ${
-                      financials.projections.effective.endingBalance < 0
-                        ? 'text-[#991B1B]'
-                        : 'text-[#162117]'
-                    }`}
-                  >
-                    {formatINR(financials.projections.effective.endingBalance)}
-                  </span>
-                  <span className="text-[11px] text-[#626B60] block mt-0.5">
-                    Contributions: {formatINR(financials.projections.effective.cumulativeContributions)}
-                    {financials.projections.assumptions.annualInvestmentReturnPct !== 0
-                      ? ` · Growth: ${formatSignedINR(
-                          financials.projections.effective.hypotheticalInvestmentGrowth
-                        )} (hypothetical)`
-                      : ''}
-                  </span>
-                </div>
-
-                <div className="rounded-lg bg-white border border-[#EAEDE8] p-3">
-                  <span className="text-[#626B60] block text-[11.5px]">
-                    Net after non-refundable costs
-                  </span>
-                  <span
-                    className={`font-semibold text-[15px] ${
-                      financials.projections.effective.netAfterNonRefundableCost < 0
-                        ? 'text-[#991B1B]'
-                        : 'text-[#163300]'
-                    }`}
-                  >
-                    {formatINR(financials.projections.effective.netAfterNonRefundableCost)}
-                  </span>
-                  <span className="text-[11px] text-[#626B60] block mt-0.5">
-                    Excludes {formatINR(financials.projections.effective.refundableDepositLocked)} refundable deposit locked
-                  </span>
-                </div>
-
-                <div className="rounded-lg bg-white border border-[#EAEDE8] p-3">
-                  <span className="text-[#626B60] block text-[11.5px]">
-                    Current city ({originCity}) 3-year est.
-                  </span>
-                  <span className="font-semibold text-[#162117] text-[15px]">
-                    {currentTakeHome > 0
-                      ? formatINR(financials.projections.currentCity.endingBalance)
-                      : 'Unavailable'}
-                  </span>
-                  {financials.projections.currentCity.isSimplifiedComparison &&
-                    currentTakeHome > 0 && (
-                      <span className="text-[11px] text-[#626B60] block mt-0.5">
-                        Simplified (no rent split)
-                      </span>
-                    )}
-                </div>
-              </div>
-            )}
-
-            <button
-              type="button"
-              aria-expanded={showProjectionMethodology}
-              onClick={() => setShowProjectionMethodology((v) => !v)}
-              className="inline-flex items-center gap-1 text-[12px] font-medium text-[#163300] underline underline-offset-2 hover:opacity-75 cursor-pointer"
-            >
-              <span>How are these projections calculated?</span>
-              <ChevronDown
-                className={`w-3.5 h-3.5 transition-transform ${
-                  showProjectionMethodology ? 'rotate-180' : ''
-                }`}
-              />
-            </button>
-
-            {showProjectionMethodology && (
-              <div className="pt-2 border-t border-[#EAEDE8] space-y-1.5 text-[12px] text-[#626B60] leading-relaxed">
-                {financials.projections.disclosures.map((d) => (
-                  <p key={d.title}>
-                    <strong className="text-[#162117] font-medium">{d.title}:</strong>{' '}
-                    {d.body}
-                  </p>
-                ))}
-              </div>
-            )}
           </div>
 
           {/* Blueprint Action Bar */}
