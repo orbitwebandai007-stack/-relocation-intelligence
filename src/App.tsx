@@ -4,29 +4,102 @@ import {
   CITIES,
   INITIAL_STATE,
   createFreshJourney,
+  generateJourneyId,
   calculateNeighbourhoods,
   getChosenNeighbourhood,
+  evaluateRelocationVerdict,
 } from './data/relocationData';
+import {
+  computeRelocationFinancials,
+  createResolvedRouteSnapshot,
+} from './services/financialEngine';
+import { resolveAuthoritativeSalary } from './services/salaryCalculator';
 import { RouteInfo, getDrivingRoute } from './services/routingService';
+import {
+  applyStateUpdateWithInvalidation,
+  readCompareSelection,
+  readPersistedNavigation,
+  resolveRestoredScreen,
+  writePersistedNavigation,
+} from './services/stateLifecycle';
+import {
+  SavePlanResult,
+  loadWorkspacePlans,
+  upsertSavedPlan,
+} from './services/workspaceStorage';
+
+// Wireframe Screen Suite
+import { Screen01Landing } from './components/wireframes/Screen01Landing';
+import { Screen02Dashboard } from './components/wireframes/Screen02Dashboard';
+import { Screen03CitySelect } from './components/wireframes/Screen03CitySelect';
+import { Screen04WorkplaceSelect } from './components/wireframes/Screen04WorkplaceSelect';
+import { Screen05SalaryInputs } from './components/wireframes/Screen05SalaryInputs';
+import { Screen06LifestylePreferences } from './components/wireframes/Screen06LifestylePreferences';
+import { Screen07NeighbourhoodDiscovery } from './components/wireframes/Screen07NeighbourhoodDiscovery';
+import { Screen08AffordabilityCompare } from './components/wireframes/Screen08AffordabilityCompare';
+import { Screen09FinancialAnalysis } from './components/wireframes/Screen09FinancialAnalysis';
+import { Screen10WhatIfScenarios } from './components/wireframes/Screen10WhatIfScenarios';
+import { Screen11BlueprintReport } from './components/wireframes/Screen11BlueprintReport';
+import { Screen12SavedPlans } from './components/wireframes/Screen12SavedPlans';
+import { Screen13ComparePlans } from './components/wireframes/Screen13ComparePlans';
+import { WireframeGallery } from './components/wireframes/WireframeGallery';
+import { WireframeScreenProps } from './components/wireframes/wireframeTypes';
+
+// Legacy Views & Components for Fallback
 import { Header } from './components/Header';
 import { Footer } from './components/Footer';
 import { LandingPage } from './components/LandingPage';
 import { MapComponent } from './components/MapComponent';
 import { PlannerPanel } from './components/PlannerPanel';
 import { OnboardingExperience } from './components/OnboardingExperience';
-import { Compass, Edit3 } from 'lucide-react';
+
+import {
+  Compass,
+  Edit3,
+  Layers,
+  Layout,
+  Maximize2,
+  ChevronUp,
+  ChevronDown,
+  Sparkles,
+  ExternalLink,
+  MapPin,
+} from 'lucide-react';
 
 export default function App() {
+  // Application view mode: 'app' (live responsive 13-screen wireframe flow), 'studio' (1440x1000 PNG exporter), or 'legacy' (original view)
+  const [appMode, setAppMode] = useState<'app' | 'studio' | 'legacy'>('app');
+  const [isDockCollapsed, setIsDockCollapsed] = useState<boolean>(false);
+  const [archiveNotice, setArchiveNotice] = useState<string | null>(null);
+
   const [state, setState] = useState<RelocationState>(() => {
     try {
       const stored = localStorage.getItem('ri_active_journey') || localStorage.getItem('ri_v2');
       if (stored) {
-        return { ...INITIAL_STATE, ...JSON.parse(stored) };
+        const parsed = JSON.parse(stored);
+        return {
+          ...INITIAL_STATE,
+          ...parsed,
+          journeyId: parsed.journeyId || generateJourneyId(),
+        };
       }
     } catch (e) {
       console.warn('LocalStorage error on init', e);
     }
     return INITIAL_STATE;
+  });
+
+  const [activeScreen, setActiveScreen] = useState<number>(() => {
+    const persistedNav = readPersistedNavigation();
+    if (!persistedNav) return 1;
+    let hasPlans = false;
+    try {
+      const ws = loadWorkspacePlans(state);
+      hasPlans = ws.plans.length > 0;
+    } catch {
+      hasPlans = false;
+    }
+    return resolveRestoredScreen(persistedNav, state, hasPlans);
   });
 
   // Candidate workplace for Phase 2 selection before user confirmation
@@ -45,100 +118,136 @@ export default function App() {
     }
   }, [state]);
 
+  // Persist current navigation context so refresh restores the right screen & plan
+  useEffect(() => {
+    writePersistedNavigation({
+      activeScreen,
+      activeJourneyId: state.journeyId ?? null,
+      activePlanId: state.savedPlanId ?? null,
+      comparePlanIds: readCompareSelection(),
+      updatedAt: new Date().toISOString(),
+    });
+  }, [activeScreen, state.journeyId, state.savedPlanId]);
+
   const updateState = (updates: Partial<RelocationState>) => {
-    setState((prev) => ({
-      ...prev,
-      ...updates,
-    }));
+    setState((prev) => applyStateUpdateWithInvalidation(prev, updates));
   };
 
-  const goToStep = (stepNumber: number) => {
-    setState((prev) => ({
-      ...prev,
-      v: 'step',
-      st: stepNumber,
-      max: Math.max(prev.max, stepNumber),
-    }));
+  // Replace active journey cleanly when loading/restoring a saved or draft plan
+  // without triggering upstream invalidation on its own valid snapshot.
+  const restoreState = (snapshot: RelocationState) => {
+    setArchiveNotice(null);
+    setCandidateWp(null);
+    setRouteMap(new Map());
+    setState({
+      ...INITIAL_STATE,
+      ...snapshot,
+      journeyId: snapshot.journeyId || generateJourneyId(),
+      scenarioInvalidatedNotice: null,
+    });
   };
 
-  // Safely archive an existing completed or in-progress plan to prevent unintended data loss
-  const archiveCompletedReport = (prevJourney: RelocationState) => {
-    try {
-      if (
+  // Safely archive an existing completed or in-progress plan without overwriting or silently deleting another plan
+  const archiveCompletedReport = (prevJourney: RelocationState): SavePlanResult | null => {
+    const hasProgress = Boolean(
+      prevJourney.originSelected ||
+        prevJourney.destinationSelected ||
         prevJourney.wpConfirmed ||
-        prevJourney.st > 0 ||
-        (prevJourney.sel && prevJourney.sel.length > 0) ||
-        prevJourney.journeyStartedAt
-      ) {
-        const existingReportsStr = localStorage.getItem('ri_completed_reports');
-        const existingReports = existingReportsStr ? JSON.parse(existingReportsStr) : [];
-        const cityData = CITIES[prevJourney.city] || CITIES.blr;
-        const reportArchive = {
-          id: `report_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-          archivedAt: new Date().toISOString(),
-          origin: prevJourney.from,
-          city: cityData.name,
-          cityKey: prevJourney.city,
-          workplace: prevJourney.wp?.name || 'Unspecified',
-          annualLpa: prevJourney.annualLpa,
-          inHandSalary: prevJourney.sal,
-          finalStep: prevJourney.st,
-          isCompleted: prevJourney.isCompleted || prevJourney.st === 5,
-          stateSnapshot: prevJourney,
-        };
-        localStorage.setItem(
-          'ri_completed_reports',
-          JSON.stringify([reportArchive, ...existingReports.slice(0, 9)])
-        );
-      }
-    } catch (e) {
-      console.warn('Failed to archive historical relocation report', e);
-    }
+        prevJourney.isCompleted ||
+        prevJourney.savedPlanId ||
+        (prevJourney.sel && prevJourney.sel.length > 0)
+    );
+    if (!hasProgress) return null;
+
+    const cityData = CITIES[prevJourney.city] || CITIES.blr;
+    const nowIso = prevJourney.lastUpdatedAt || new Date().toISOString();
+    const planId =
+      prevJourney.savedPlanId ||
+      `draft_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    const isCompleted = Boolean(prevJourney.isCompleted);
+
+    const resolvedSnapshot = createResolvedRouteSnapshot(
+      chosenNeighbourhood,
+      prevJourney.resolvedRoute
+    );
+
+    const snapshotWithId: RelocationState = {
+      ...prevJourney,
+      journeyId: prevJourney.journeyId || generateJourneyId(),
+      savedPlanId: planId,
+      lastUpdatedAt: nowIso,
+      isCompleted,
+      resolvedRoute: resolvedSnapshot,
+    };
+
+    const reportArchive = {
+      id: planId,
+      archivedAt: nowIso,
+      updatedAt: nowIso,
+      origin: prevJourney.from,
+      city: cityData.name,
+      cityKey: prevJourney.city,
+      workplace: prevJourney.wp?.name || 'Unspecified',
+      annualLpa: prevJourney.annualLpa,
+      inHandSalary: resolveAuthoritativeSalary(prevJourney).authoritativeMonthlyTakeHome,
+      finalStep: prevJourney.lastAssessmentStep ?? 1,
+      isCompleted,
+      stateSnapshot: snapshotWithId,
+    };
+
+    return upsertSavedPlan(reportArchive);
   };
 
-  // Accurately determine whether an unfinished journey exists
-  const hasUnfinishedPlan = useMemo(() => {
-    if (state.wpConfirmed) return true;
-    if (state.flowPhase === 'workplace_select') return true;
-    if (state.st > 0) return true;
-    if (state.sel && state.sel.length > 0) return true;
-    if (state.journeyStartedAt && !state.isCompleted) return true;
-    return false;
-  }, [
-    state.wpConfirmed,
-    state.flowPhase,
-    state.st,
-    state.sel,
-    state.journeyStartedAt,
-    state.isCompleted,
-  ]);
-
-  // 1. Start Relocation Plan: Always initiate a completely fresh relocation journey from Stage 1
+  // 1. Start Relocation Plan: Preserve existing plans/drafts, then initiate a fresh journey
   const handleStartNewPlan = () => {
-    // Preserve any existing journey into historical reports before wiping active session
-    if (hasUnfinishedPlan) {
-      archiveCompletedReport(state);
+    const archiveResult = archiveCompletedReport(state);
+    if (archiveResult && !archiveResult.ok) {
+      setArchiveNotice(archiveResult.message);
+      return;
     }
-
+    setArchiveNotice(null);
     const fresh = createFreshJourney();
     setCandidateWp(null);
     setRouteMap(new Map());
     setState(fresh);
-    setIsPanelVisible(true);
+    setActiveScreen(3); // Navigate to Stage 01 (City Select)
   };
 
-  // 2. Resume Plan: Resume the user's most recent unfinished relocation journey
+  // 2. Resume Plan: Resume the user's most recent active relocation journey
   const handleResumePlan = () => {
-    if (!hasUnfinishedPlan) return;
+    setArchiveNotice(null);
+    setActiveScreen(2); // Jump directly to Main Relocation Dashboard
+  };
 
-    const targetFlow = state.flowPhase || (state.wpConfirmed ? 'recommendations' : 'onboarding');
-    setState((prev) => ({
-      ...prev,
-      v: 'step',
-      flowPhase: targetFlow,
-      st: prev.st,
-    }));
-    setIsPanelVisible(true);
+  // 3. Landing City Card Selection: Preserve any prior active journey in archives, then open Step 01 with destination preselected and origin empty
+  const handleSelectDestinationFromLanding = (cityKey: CityKey) => {
+    const archiveResult = archiveCompletedReport(state);
+    if (archiveResult && !archiveResult.ok) {
+      setArchiveNotice(archiveResult.message);
+      return;
+    }
+    setArchiveNotice(null);
+    const chosenCityData = CITIES[cityKey] || CITIES.blr;
+    const defaultHub = chosenCityData.hubs[0];
+    const freshWithDest = createFreshJourney({
+      city: cityKey,
+      destinationSelected: true,
+      originSelected: false,
+      from: '',
+      wp: {
+        name: defaultHub[0],
+        lat: defaultHub[1],
+        lng: defaultHub[2],
+      },
+      wpConfirmed: false,
+      sel: [],
+      flowPhase: 'onboarding',
+    });
+    setCandidateWp(null);
+    setRouteMap(new Map());
+    setState(freshWithDest);
+    setActiveScreen(3);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleReset = () => {
@@ -152,6 +261,7 @@ export default function App() {
       setState(resetState);
       setCandidateWp(null);
       setRouteMap(new Map());
+      setActiveScreen(1);
       try {
         localStorage.removeItem('ri_active_journey');
         localStorage.removeItem('ri_v2');
@@ -167,10 +277,10 @@ export default function App() {
     });
   };
 
-  // Prefetch OSRM driving routes only when workplace is confirmed and in recommendations phase
+  // Prefetch OSRM driving routes when workplace is available
   useEffect(() => {
     const currentWp = state.wp;
-    if (!currentWp || !state.wpConfirmed || state.flowPhase !== 'recommendations') return;
+    if (!currentWp) return;
     const cityData = CITIES[state.city] || CITIES.blr;
     const areas = cityData.areas;
     let isCancelled = false;
@@ -189,7 +299,6 @@ export default function App() {
             if (!isCancelled) {
               setRouteMap((prev) => new Map(prev).set(area[0], route));
             }
-            // 220ms delay to prevent bursting requests to the public OSRM server
             await new Promise((r) => setTimeout(r, 220));
           } catch (e) {}
         }
@@ -201,9 +310,9 @@ export default function App() {
     return () => {
       isCancelled = true;
     };
-  }, [state.wp?.lat, state.wp?.lng, state.city, state.wpConfirmed, state.flowPhase]);
+  }, [state.wp?.lat, state.wp?.lng, state.city]);
 
-  // Live scored neighbourhoods calculation based on current state and OSRM road routes
+  // Live scored neighbourhoods calculation
   const scoredNeighbourhoods = useMemo(() => {
     return calculateNeighbourhoods(state.city, state.wp, state, routeMap);
   }, [
@@ -227,238 +336,245 @@ export default function App() {
     return getChosenNeighbourhood(state, scoredNeighbourhoods);
   }, [state.sel, scoredNeighbourhoods]);
 
-  const isLanding = state.v === 'land';
-  const flowPhase = state.flowPhase || (state.wpConfirmed ? 'recommendations' : 'onboarding');
-
-  // Map layer controls & panel visibility
-  const [layers, setLayers] = useState<MapLayersState>({
-    n: true, // Neighbourhood markers
-    w: true, // Workplace marker
-    c: true, // Commute routes
-    r: true, // Rent price tags
-    t: true, // Transit metro stations
-  });
-  const [isPanelVisible, setIsPanelVisible] = useState(true);
-
-  // Phase 1 -> Phase 2: User submits initial onboarding card
-  const handleExploreMove = (
-    fromCity: string,
-    destCity: CityKey,
-    annualLpa: number,
-    monthlySal: number
-  ) => {
-    setRouteMap(new Map());
-    setCandidateWp(null);
-    updateState({
-      from: fromCity,
-      city: destCity,
-      annualLpa,
-      sal: monthlySal,
-      wp: null,
-      wpConfirmed: false,
-      flowPhase: 'workplace_select',
-      sel: [],
-      f: { ...state.f, q: '' },
-    });
-  };
-
-  // Phase 2 -> Phase 3: User confirms candidate workplace location
-  const handleConfirmWorkplace = () => {
-    if (!candidateWp) return;
-    updateState({
-      wp: candidateWp,
-      wpConfirmed: true,
-      flowPhase: 'recommendations',
-      st: 2, // Direct to corridor discovery
-      max: Math.max(state.max, 2),
-      sel: [],
-    });
-    setIsPanelVisible(true);
-  };
-
-  // Returning to Phase 1 from Phase 2
-  const handleBackToOnboarding = () => {
-    updateState({
-      flowPhase: 'onboarding',
-      wpConfirmed: false,
-    });
-  };
-
-  // User clicking on the map during workplace_select to place a candidate office pin
-  const handleMapClickForWorkplace = (lat: number, lng: number) => {
-    const currentCityData = CITIES[state.city] || CITIES.blr;
-    const allKnown = [...currentCityData.hubs, ...currentCityData.areas];
-    let nearestName = '';
-    let minD = Infinity;
-
-    for (const item of allKnown) {
-      const d = Math.hypot(item[1] - lat, item[2] - lng);
-      if (d < minD) {
-        minD = d;
-        nearestName = item[0];
-      }
+  // Sync resolved non-fallback route snapshot for the chosen neighbourhood without invalidating assessment state
+  useEffect(() => {
+    const nextSnap = createResolvedRouteSnapshot(chosenNeighbourhood, state.resolvedRoute);
+    if (!nextSnap || !nextSnap.hasValidRoute) return;
+    const prev = state.resolvedRoute;
+    const changed =
+      !prev ||
+      prev.areaName !== nextSnap.areaName ||
+      prev.roadKm !== nextSnap.roadKm ||
+      prev.baselineMin !== nextSnap.baselineMin ||
+      prev.peakMin !== nextSnap.peakMin ||
+      prev.routeSource !== nextSnap.routeSource;
+    if (changed) {
+      setState((current) => ({ ...current, resolvedRoute: nextSnap }));
     }
+  }, [
+    chosenNeighbourhood.a[0],
+    chosenNeighbourhood.hasValidRoute,
+    chosenNeighbourhood.roadKm,
+    chosenNeighbourhood.baselineMin,
+    chosenNeighbourhood.peakMin,
+    chosenNeighbourhood.routeSource,
+  ]);
 
-    const pinnedName =
-      minD < 0.02
-        ? `Near ${nearestName}`
-        : `Custom Location (${lat.toFixed(3)}, ${lng.toFixed(3)})`;
+  // Centralized financial engine (baseline & effective scenario, moving costs, verdict)
+  const financials = useMemo(() => {
+    return computeRelocationFinancials(state, chosenNeighbourhood, { routeMap });
+  }, [state, chosenNeighbourhood, routeMap]);
 
-    setCandidateWp({
-      name: pinnedName,
-      lat,
-      lng,
-    });
+  const movingCosts = financials.effective.movingCosts;
+  const verdict = useMemo(() => {
+    return (
+      financials.verdict ??
+      evaluateRelocationVerdict(state.city, chosenNeighbourhood, state, movingCosts)
+    );
+  }, [financials.verdict, state, chosenNeighbourhood, movingCosts]);
+
+  // Standard Wireframe Screen Props passed to each screen
+  const screenProps: WireframeScreenProps = {
+    state,
+    onUpdateState: updateState,
+    onNavigate: (scr) => {
+      if (scr >= 3 && scr <= 11) {
+        const stepNum = scr - 2;
+        setState((prev) => ({
+          ...prev,
+          lastAssessmentStep: stepNum,
+          lastUpdatedAt: new Date().toISOString(),
+          isCompleted: prev.isCompleted || stepNum === 9,
+        }));
+      }
+      setActiveScreen(scr);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    scoredNeighbourhoods,
+    chosenNeighbourhood,
+    movingCosts,
+    verdict,
+    routeMap,
+    onRouteLoaded: handleRouteLoaded,
+    candidateWp,
+    onSelectCandidateWp: (wp) => setCandidateWp(wp),
+    onStartNewPlan: handleStartNewPlan,
+    onResumePlan: handleResumePlan,
+    onSelectDestination: handleSelectDestinationFromLanding,
+    onRestoreState: restoreState,
   };
 
-  // Quick city change handler with full state and route integrity
-  const handleSelectCity = (cityKey: CityKey) => {
-    const selectedCity = CITIES[cityKey] || CITIES.blr;
-    const defaultHub = selectedCity.hubs[0];
-    
-    // Invalidate outdated routes from previous city immediately
-    setRouteMap(new Map());
-    setCandidateWp(null);
+  const screensInfo = [
+    { id: 1, title: 'Landing' },
+    { id: 2, title: 'Dashboard' },
+    { id: 3, title: 'City Select' },
+    { id: 4, title: 'Workplace' },
+    { id: 5, title: 'Salary' },
+    { id: 6, title: 'Lifestyle' },
+    { id: 7, title: 'Corridors' },
+    { id: 8, title: 'Compare' },
+    { id: 9, title: 'Waterfall' },
+    { id: 10, title: 'What-If' },
+    { id: 11, title: 'Blueprint' },
+    { id: 12, title: 'Saved Plans' },
+    { id: 13, title: 'Compare Plans' },
+  ];
 
-    updateState({
-      city: cityKey,
-      wp: {
-        name: defaultHub[0],
-        lat: defaultHub[1],
-        lng: defaultHub[2],
-      },
-      sel: [],
-      f: { ...state.f, q: '' },
-      depositMonthsOverride: undefined,
-      brokerageOverride: undefined,
-      moversOverride: undefined,
-      setupOverride: undefined,
-      utilityDepositOverride: undefined,
-      travelTransitOverride: undefined,
-    });
+  // Render the active screen in production full-width app mode
+  const renderActiveAppScreen = () => {
+    switch (activeScreen) {
+      case 1:
+        return <Screen01Landing {...screenProps} />;
+      case 2:
+        return <Screen02Dashboard {...screenProps} />;
+      case 3:
+        return <Screen03CitySelect {...screenProps} />;
+      case 4:
+        return <Screen04WorkplaceSelect {...screenProps} />;
+      case 5:
+        return <Screen05SalaryInputs {...screenProps} />;
+      case 6:
+        return <Screen06LifestylePreferences {...screenProps} />;
+      case 7:
+        return <Screen07NeighbourhoodDiscovery {...screenProps} />;
+      case 8:
+        return <Screen08AffordabilityCompare {...screenProps} />;
+      case 9:
+        return <Screen09FinancialAnalysis {...screenProps} />;
+      case 10:
+        return <Screen10WhatIfScenarios {...screenProps} />;
+      case 11:
+        return <Screen11BlueprintReport {...screenProps} />;
+      case 12:
+        return <Screen12SavedPlans {...screenProps} />;
+      case 13:
+        return <Screen13ComparePlans {...screenProps} />;
+      default:
+        return <Screen01Landing {...screenProps} />;
+    }
   };
 
-  return (
-    <div className="min-h-screen flex flex-col bg-[#F8F9F7] text-[#18231E] selection:bg-[#176B50]/15 selection:text-[#176B50]">
-      {/* Top Application Header */}
-      <Header
-        fromCity={state.from}
-        city={state.city}
-        workplace={state.wp}
-        currentStep={state.st}
-        maxStep={state.max}
-        isLanding={isLanding}
-        hasUnfinishedPlan={hasUnfinishedPlan}
-        onGoLanding={() => updateState({ v: 'land' })}
-        onGoStep={goToStep}
-        onStartNewPlan={handleStartNewPlan}
-        onResumePlan={handleResumePlan}
-        onSelectCity={handleSelectCity}
-        onReset={handleReset}
+  // 1. Studio Mode (1440×1000 Canvas with 2x PNG Exporter)
+  if (appMode === 'studio') {
+    return (
+      <WireframeGallery
+        {...screenProps}
+        activeScreenIndex={activeScreen}
+        onScreenChange={(idx) => setActiveScreen(idx)}
+        onSwitchToLiveApp={() => setAppMode('app')}
       />
+    );
+  }
 
-      {/* Main Experience Router */}
-      {isLanding ? (
-        /* 1. UBER-INSPIRED LANDING PAGE */
-        <main className="flex-1 w-full mx-auto">
-          <LandingPage
-            state={state}
-            hasUnfinishedPlan={hasUnfinishedPlan}
-            onStartNewPlan={handleStartNewPlan}
-            onResumePlan={handleResumePlan}
-            onStartPlanning={handleStartNewPlan}
-            onResumePlanning={handleResumePlan}
-          />
+  // 2. Legacy Map & Split Panel Interface
+  if (appMode === 'legacy') {
+    const isLanding = state.v === 'land';
+    return (
+      <div className="min-h-screen flex flex-col bg-[#F8F9F7] text-[#18231E]">
+        <Header
+          fromCity={state.from}
+          city={state.city}
+          workplace={state.wp}
+          currentStep={state.st}
+          maxStep={state.max}
+          isLanding={isLanding}
+          hasUnfinishedPlan={Boolean(state.wpConfirmed || state.st > 0)}
+          onGoLanding={() => updateState({ v: 'land' })}
+          onGoStep={(step) => updateState({ v: 'step', st: step })}
+          onStartNewPlan={handleStartNewPlan}
+          onResumePlan={handleResumePlan}
+          onSelectCity={(cityKey) => updateState({ city: cityKey })}
+          onReset={handleReset}
+          onOpenWireframes={() => setAppMode('app')}
+        />
 
-          {/* Minimal SaaS Style Footer */}
-          <Footer
-            onStartNewPlan={handleStartNewPlan}
-            onReset={handleReset}
-          />
-        </main>
-      ) : (
-        /* 2. FULL-SCREEN MAP EXPERIENCE */
-        <div className="relative w-full h-screen overflow-hidden">
-          {/* Main Full-Screen Map Canvas */}
-          <div className="absolute inset-0 z-0">
+        {isLanding ? (
+          <main className="flex-1 w-full mx-auto">
+            <LandingPage
+              state={state}
+              hasUnfinishedPlan={Boolean(state.wpConfirmed || state.st > 0)}
+              onStartNewPlan={handleStartNewPlan}
+              onResumePlan={handleResumePlan}
+              onStartPlanning={handleStartNewPlan}
+              onResumePlanning={handleResumePlan}
+            />
+            <Footer onStartNewPlan={handleStartNewPlan} onReset={handleReset} />
+          </main>
+        ) : (
+          <div className="relative w-full h-[calc(100vh-4rem)] overflow-hidden">
             <MapComponent
               city={state.city}
               workplace={state.wp}
               candidateWp={candidateWp}
-              flowPhase={flowPhase}
+              flowPhase={state.flowPhase || 'recommendations'}
               neighbourhoods={scoredNeighbourhoods}
               selectedId={chosenNeighbourhood.i}
               shortlist={state.sel}
               propType={state.prop}
-              layers={layers}
+              layers={{ n: true, w: true, c: true, r: true, t: true }}
               currentStep={state.st}
               onSelectNeighbourhood={(id) => {
                 updateState({
                   sel: [id, ...state.sel.filter((x) => x !== id)].slice(0, 3),
                 });
-                setIsPanelVisible(true);
               }}
               onRouteLoaded={handleRouteLoaded}
-              onMapClickForWorkplace={handleMapClickForWorkplace}
-              isPanelVisible={isPanelVisible && flowPhase === 'recommendations'}
-              onTogglePanel={() => setIsPanelVisible(!isPanelVisible)}
-              onChangeWorkplace={() => {
-                setCandidateWp(state.wp);
-                updateState({ flowPhase: 'workplace_select', wpConfirmed: false });
-              }}
               className="h-full w-full"
             />
           </div>
+        )}
 
-          {/* 3A. FLOATING ONBOARDING / WORKPLACE SELECTION CARDS */}
-          {flowPhase !== 'recommendations' && (
-            <OnboardingExperience
-              key={state.journeyStartedAt || 'active'}
-              state={state}
-              candidateWp={candidateWp}
-              onSelectCandidateWp={(wp) => setCandidateWp(wp)}
-              onUpdateState={updateState}
-              onExploreMove={handleExploreMove}
-              onConfirmWorkplace={handleConfirmWorkplace}
-              onBackToOnboarding={handleBackToOnboarding}
-            />
-          )}
+        <div className="fixed bottom-4 left-4 z-50">
+          <button
+            type="button"
+            onClick={() => setAppMode('app')}
+            className="px-4 py-2 rounded-lg bg-[#18231E] text-white text-xs font-semibold shadow-xl flex items-center gap-2 cursor-pointer"
+          >
+            <Layout className="w-4 h-4 text-[#C8E6A0]" />
+            <span>Switch to 12 Wireframes Experience</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
 
-          {/* 3B. FLOATING RECOMMENDATION & DECISION PANEL (Only active in recommendations phase) */}
-          {flowPhase === 'recommendations' && (
-            <>
-              {isPanelVisible ? (
-                <div
-                  className={`absolute top-16 sm:top-20 right-2 bottom-2 left-2 sm:left-auto sm:right-3 sm:bottom-3 ${
-                    state.st === 5
-                      ? 'w-auto sm:w-[680px] lg:w-[840px] max-w-[95vw]'
-                      : 'w-auto sm:w-[420px] lg:w-[450px]'
-                  } z-20 rounded-2xl border border-[#E5EAE5] shadow-[0_8px_30px_rgb(0,0,0,0.08)] bg-white overflow-hidden flex flex-col transition-all duration-300 animate-in fade-in slide-in-from-right-4`}
-                >
-                  <PlannerPanel
-                    state={state}
-                    scoredNeighbourhoods={scoredNeighbourhoods}
-                    chosenNeighbourhood={chosenNeighbourhood}
-                    onUpdateState={updateState}
-                    onGoStep={goToStep}
-                    onTogglePanel={() => setIsPanelVisible(!isPanelVisible)}
-                  />
-                </div>
-              ) : (
-                /* Floating Button to re-open decision panel when hidden */
-                <button
-                  type="button"
-                  onClick={() => setIsPanelVisible(true)}
-                  className="absolute bottom-5 right-5 z-20 inline-flex items-center gap-2 px-5 py-3 rounded-full bg-[#176B50] hover:bg-[#125740] text-white text-xs font-semibold shadow-xl transition-all active:scale-95 duration-150 cursor-pointer"
-                >
-                  <Compass className="w-4 h-4 text-[#C8E6A0]" />
-                  <span>Open Decision Panel</span>
-                </button>
-              )}
-            </>
-          )}
+  // 3. Primary Production Mode: Live Experimental Redesign with all 13 Connected Wireframe Screens
+  return (
+    <div className="min-h-screen bg-[#F8F9FA] text-[#18231E] flex flex-col relative">
+      {archiveNotice && (
+        <div
+          role="alert"
+          className="w-full bg-[#FEF6DF] border-b border-[#F2DDA4] text-[#7A4F01]"
+        >
+          <div className="max-w-[1160px] mx-auto px-5 sm:px-8 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[13px]">
+            <span>{archiveNotice}</span>
+            <div className="flex items-center gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setArchiveNotice(null);
+                  setActiveScreen(12);
+                }}
+                className="font-semibold underline underline-offset-2 hover:text-[#162117] cursor-pointer"
+              >
+                Manage saved plans
+              </button>
+              <button
+                type="button"
+                onClick={() => setArchiveNotice(null)}
+                className="font-medium hover:text-[#162117] cursor-pointer"
+                aria-label="Dismiss notice"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
         </div>
       )}
+      {/* Active Wireframe Screen Content */}
+      <main className="flex-1 w-full">
+        {renderActiveAppScreen()}
+      </main>
     </div>
   );
 }

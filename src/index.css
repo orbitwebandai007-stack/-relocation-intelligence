@@ -1,7 +1,37 @@
 @import "tailwindcss";
 
+@theme {
+  --color-ww-forest: #163300;
+  --color-ww-lime: #9FE870;
+  --color-ww-lime-hover: #8CE05A;
+  --color-ww-lime-soft: #ECF9E0;
+  --color-ww-bg: #FFFFFF;
+  --color-ww-surface: #F4F5F0;
+  --color-ww-ink: #162117;
+  --color-ww-muted: #626B60;
+  --color-ww-border: #EAEDE8;
+  --color-ww-border-strong: #D5DBD2;
+  --font-ww-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-ww-display: 'Barlow Condensed', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
 @layer base {
   :root {
+    /* Worthwhile Redesign Tokens (reusable across assessment screens) */
+    --ww-forest: #163300;
+    --ww-lime: #9FE870;
+    --ww-lime-hover: #8CE05A;
+    --ww-lime-soft: #ECF9E0;
+    --ww-bg: #FFFFFF;
+    --ww-surface-secondary: #F4F5F0;
+    --ww-text-primary: #162117;
+    --ww-text-secondary: #626B60;
+    --ww-border: #EAEDE8;
+    --ww-border-strong: #D5DBD2;
+    --ww-font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    --ww-font-display: 'Barlow Condensed', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+
+    /* Existing Tokens (preserved for unrelated screens) */
     --bg-page: #F8F9F7;
     --brand-text: #18231E;
     --brand-muted: #5F6A63;
@@ -14,6 +44,40 @@
     --status-success: #176B50;
     --status-warning: #B45309;
     --status-danger: #BE123C;
+  }
+
+  .ww-scope,
+  .ww-scope h1,
+  .ww-scope h2,
+  .ww-scope h3,
+  .ww-scope h4,
+  .ww-scope p,
+  .ww-scope input,
+  .ww-scope button {
+    font-family: var(--ww-font-sans);
+  }
+
+  .ww-landing {
+    font-family: var(--ww-font-sans);
+  }
+
+  .ww-landing h1,
+  .ww-landing h2,
+  .ww-landing h3,
+  .ww-landing h4,
+  .ww-landing p,
+  .ww-landing button,
+  .ww-landing a {
+    font-family: var(--ww-font-sans);
+  }
+
+  .ww-display,
+  .ww-landing .ww-display {
+    font-family: var(--ww-font-display);
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: -0.015em;
+    line-height: 0.94;
   }
 
   html {
@@ -94,7 +158,7 @@
   margin-top: -16px;
   margin-left: -16px;
   border-radius: 50%;
-  background-color: rgba(23, 107, 80, 0.4);
+  background-color: rgba(159, 232, 112, 0.52);
   animation: radarPulse 2.4s infinite cubic-bezier(0.2, 0.8, 0.2, 1);
   pointer-events: none;
 }
@@ -121,35 +185,36 @@
   background: #FFFFFF;
   padding: 4px 11px 4px 5px;
   border-radius: 9999px;
-  border: 1.5px solid #DCE3DB;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.04);
+  border: 1px solid #D5DBD2;
+  box-shadow: 0 2px 8px rgba(22, 33, 23, 0.14), 0 1px 2px rgba(22, 33, 23, 0.08);
   font-family: 'Inter', sans-serif;
-  color: #18231E;
+  color: #162117;
   cursor: pointer;
   white-space: nowrap;
-  transition: all 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
   pointer-events: auto;
 }
 
-.locality-marker-pin:hover {
-  transform: translateY(-2px) scale(1.04);
-  border-color: #176B50;
-  box-shadow: 0 6px 18px rgba(23, 107, 80, 0.18);
+.locality-marker-pin:hover,
+.locality-marker-pin.is-hovered {
+  transform: translateY(-2px) scale(1.05);
+  border-color: #163300;
+  box-shadow: 0 0 0 3px rgba(159, 232, 112, 0.45), 0 6px 16px rgba(22, 51, 0, 0.22);
   z-index: 999 !important;
 }
 
 .locality-marker-pin.is-active {
-  background: #176B50;
+  background: #163300;
   color: #FFFFFF;
-  border-color: #0E4835;
-  box-shadow: 0 0 0 3px rgba(23, 107, 80, 0.22), 0 8px 20px rgba(0, 0, 0, 0.18);
+  border-color: #163300;
+  box-shadow: 0 0 0 4px rgba(159, 232, 112, 0.48), 0 8px 20px rgba(22, 51, 0, 0.28);
   transform: translateY(-2px) scale(1.06);
   z-index: 1000 !important;
 }
 
 .locality-marker-pin.is-shortlisted {
-  border-color: #176B50;
-  box-shadow: 0 0 0 2px rgba(23, 107, 80, 0.2);
+  border-color: #163300;
+  box-shadow: 0 0 0 2px rgba(22, 51, 0, 0.2);
 }
 
 .locality-marker-badge {
@@ -159,8 +224,8 @@
   width: 20px;
   height: 20px;
   border-radius: 50%;
-  background: #E8F4EF;
-  color: #176B50;
+  background: #ECF9E0;
+  color: #163300;
   font-family: 'JetBrains Mono', monospace;
   font-size: 10px;
   font-weight: 700;
@@ -179,8 +244,8 @@
 }
 
 .locality-marker-pin.is-active .locality-marker-badge {
-  background: #C8E6A0;
-  color: #0E4835;
+  background: #9FE870;
+  color: #163300;
 }
 
 .locality-marker-name {
@@ -196,13 +261,13 @@
   font-weight: 700;
   line-height: 1;
   padding-left: 6px;
-  border-left: 1px solid #E5EAE5;
-  color: #5F6A63;
+  border-left: 1px solid #EAEDE8;
+  color: #626B60;
 }
 
 .locality-marker-pin.is-active .locality-marker-rent {
-  border-left-color: rgba(255, 255, 255, 0.3);
-  color: #C8E6A0;
+  border-left-color: rgba(255, 255, 255, 0.28);
+  color: #9FE870;
 }
 
 .custom-office-marker {
@@ -211,15 +276,15 @@
   align-items: center;
   justify-content: center;
   gap: 7px;
-  background: #111A15;
+  background: #163300;
   color: #FFFFFF;
   padding: 5px 12px 5px 6px;
   border-radius: 9999px;
-  border: 1.5px solid #2B4537;
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.4), 0 0 0 2px rgba(200, 230, 160, 0.25);
-  font-family: 'Plus Jakarta Sans', sans-serif;
+  border: 1.5px solid #163300;
+  box-shadow: 0 0 0 4px rgba(159, 232, 112, 0.42), 0 6px 18px rgba(22, 51, 0, 0.32);
+  font-family: 'Inter', sans-serif;
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 600;
   line-height: 1;
   white-space: nowrap;
   pointer-events: auto;
@@ -233,8 +298,8 @@
   width: 22px;
   height: 22px;
   border-radius: 50%;
-  background: #176B50;
-  color: #C8E6A0;
+  background: #9FE870;
+  color: #163300;
   flex-shrink: 0;
 }
 
@@ -244,29 +309,30 @@
   display: inline-flex;
   align-items: stretch;
   border-radius: 9999px;
-  background: #111A15;
-  border: 1.5px solid #2B4537;
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.4), 0 0 0 2px rgba(200, 230, 160, 0.25);
-  font-family: 'Plus Jakarta Sans', sans-serif;
+  background: #163300;
+  border: 1.5px solid #163300;
+  box-shadow: 0 0 0 4px rgba(159, 232, 112, 0.36), 0 6px 20px rgba(22, 51, 0, 0.32);
+  font-family: 'Inter', sans-serif;
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 600;
   line-height: 1;
   white-space: nowrap;
   pointer-events: auto;
   overflow: hidden;
   z-index: 1005 !important;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.18s ease;
   cursor: pointer;
 }
 
-.custom-double-pill:hover {
+.custom-double-pill:hover,
+.custom-double-pill.is-hovered {
   transform: translateY(-2px) scale(1.03);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45), 0 0 0 3px rgba(200, 230, 160, 0.35);
+  box-shadow: 0 0 0 4px rgba(159, 232, 112, 0.55), 0 8px 24px rgba(22, 51, 0, 0.36);
 }
 
 .custom-double-pill.is-active {
-  border-color: #0E4835;
-  box-shadow: 0 0 0 3px rgba(23, 107, 80, 0.35), 0 8px 24px rgba(0, 0, 0, 0.3);
+  border-color: #163300;
+  box-shadow: 0 0 0 4px rgba(159, 232, 112, 0.55), 0 8px 24px rgba(22, 51, 0, 0.34);
   transform: translateY(-2px) scale(1.04);
 }
 
@@ -275,9 +341,9 @@
   align-items: center;
   gap: 6px;
   padding: 5px 10px 5px 6px;
-  background: #111A15;
+  background: #163300;
   color: #FFFFFF;
-  border-right: 1px solid rgba(255, 255, 255, 0.16);
+  border-right: 1px solid rgba(255, 255, 255, 0.18);
 }
 
 .custom-double-pill-locality {
@@ -285,28 +351,25 @@
   align-items: center;
   gap: 6px;
   padding: 5px 11px 5px 8px;
-  background: #192720;
+  background: #204604;
   color: #FFFFFF;
   transition: background 0.15s ease;
 }
 
-.custom-double-pill.is-active .custom-double-pill-locality {
-  background: #176B50;
+.custom-double-pill.is-active .custom-double-pill-locality,
+.custom-double-pill:hover .custom-double-pill-locality {
+  background: #163300;
   color: #FFFFFF;
 }
 
-.custom-double-pill:hover .custom-double-pill-locality {
-  background: #176B50;
-}
-
 .custom-double-pill.is-active .locality-marker-badge {
-  background: #C8E6A0;
-  color: #0E4835;
+  background: #9FE870;
+  color: #163300;
 }
 
 .custom-double-pill.is-active .locality-marker-rent {
-  border-left-color: rgba(255, 255, 255, 0.3);
-  color: #C8E6A0;
+  border-left-color: rgba(255, 255, 255, 0.28);
+  color: #9FE870;
 }
 
 .marker-dot {
@@ -342,6 +405,55 @@
 /* Custom styled range slider */
 input[type=range] {
   accent-color: #176B50;
+}
+
+/* Worthwhile minimal range slider (Step 03) */
+.ww-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 5px;
+  border-radius: 9999px;
+  outline: none;
+  cursor: pointer;
+}
+
+.ww-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: #163300;
+  border: 2.5px solid #FFFFFF;
+  box-shadow: 0 0 0 1px rgba(22, 51, 0, 0.25), 0 2px 6px rgba(22, 51, 0, 0.22);
+  cursor: pointer;
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+
+.ww-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.08);
+  box-shadow: 0 0 0 4px rgba(159, 232, 112, 0.48), 0 2px 8px rgba(22, 51, 0, 0.25);
+}
+
+.ww-slider:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 4px rgba(159, 232, 112, 0.6), 0 2px 8px rgba(22, 51, 0, 0.25);
+}
+
+.ww-slider::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: #163300;
+  border: 2.5px solid #FFFFFF;
+  box-shadow: 0 0 0 1px rgba(22, 51, 0, 0.25), 0 2px 6px rgba(22, 51, 0, 0.22);
+  cursor: pointer;
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+
+.ww-slider::-moz-range-thumb:hover {
+  transform: scale(1.08);
+  box-shadow: 0 0 0 4px rgba(159, 232, 112, 0.48), 0 2px 8px rgba(22, 51, 0, 0.25);
 }
 
 /* Print styling for executive report export */

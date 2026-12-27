@@ -44,6 +44,29 @@ export type DataConfidence =
   | 'modelled'
   | 'user_override';
 
+export type BenchmarkSourceType =
+  | 'published_market_benchmark'
+  | 'configured_planning_estimate'
+  | 'user_provided_value';
+
+export type RelocationDistanceCategory =
+  | 'same_city'
+  | 'intra_metro'
+  | 'intercity';
+
+export interface AccommodationInclusions {
+  /** Whether regular meals are included in the monthly rent (never assumed true by default). */
+  mealsIncluded: boolean;
+  /** Whether electricity/water utilities are included in the monthly rent (never assumed true by default). */
+  utilitiesIncluded: boolean;
+  /** Whether Wi-Fi / broadband internet is included in the monthly rent (never assumed true by default). */
+  internetIncluded: boolean;
+  /** Optional separate monthly budget for uncovered food (e.g. snacks, dining out, weekend meals) when meals are included. */
+  separateFoodBudget?: number;
+  /** Optional separate monthly budget for uncovered utilities (e.g. AC electricity sub-meter) when utilities are included. */
+  separateUtilityBudget?: number;
+}
+
 export type LocalityBadge =
   | 'BEST FIT'
   | 'BEST SAVINGS'
@@ -169,6 +192,9 @@ export interface MovingCostBreakdown {
     movingDistanceTier: string;
     setupRule: string;
     recoverableNote: string;
+    moveCategory?: RelocationDistanceCategory;
+    depositLegalNote?: string;
+    sourceType?: BenchmarkSourceType;
   };
 }
 
@@ -200,13 +226,13 @@ export interface RelocationVerdict {
   economicPaybackMonths: number | null;
   liquidityPaybackMonths: number | null;
   paybackStatusText: string;
-  paybackMonths: number; // alias for economicPaybackMonths for compatibility
+  paybackMonths: number | null; // alias for economicPaybackMonths (no 999 sentinel)
   netAnnualRelocationGain: number;
   currentSavings: number;
   destSavings: number;
   savingsDeltaMonthly: number;
-  currentSavingsRate: number;
-  destSavingsRate: number;
+  currentSavingsRate: number | null;
+  destSavingsRate: number | null;
 
   // Financial Safety & Emergency Reserves
   essentialMonthlyExpenses: number;
@@ -253,6 +279,51 @@ export interface SavedPlan {
   };
 }
 
+export interface AppliedScenario {
+  officeDays: number; // 0..7 days per week (remote=0, hybrid=1-4, office=5, custom=6-7)
+  baselineOfficeDays: number;
+  housingMode: 'current' | 'alternative';
+  housingLabel: string;
+  annualRentIncreasePct: number;
+  investmentReturnRate: number;
+  adjustedRent: number;
+  adjustedCommute: number;
+  adjustedCommuteFixed?: number;
+  adjustedCommuteVariable?: number;
+  adjustedCommuteTrips?: number;
+  adjustedCommuteDistanceKm?: number;
+  adjustedUtilities: number;
+  adjustedFood?: number;
+  adjustedInternet?: number;
+  housingInclusionsApplied?: boolean;
+  adjustedMonthlyExpenses: number;
+  adjustedMonthlySavings: number;
+  adjustedSavingsRate: number;
+  adjustedDay1Cash: number;
+  adjustedNonRecoverableCost: number;
+  adjustedDeposit: number;
+  wealth1Yr: number;
+  wealth3Yr: number;
+  monthlyDelta: number;
+  appliedAt: string;
+}
+
+export interface ScenarioInvalidationNotice {
+  invalidatedAt: string;
+  reason: string;
+}
+
+export interface ResolvedRouteSnapshot {
+  areaName: string;
+  straightLineKm: number;
+  roadKm: number;
+  baselineMin: number;
+  peakMin: number;
+  hasValidRoute: boolean;
+  routeSource: string;
+  routeConfidence: 'high' | 'modeled';
+}
+
 export interface RelocationState {
   v: 'land' | 'step';
   st: number; // 0 to 5
@@ -289,6 +360,22 @@ export interface RelocationState {
   // Long-Term Wealth Projection
   investmentReturnRate?: number; // 6, 9, 12, or custom
 
+  // Optional committed Step 08 What-if scenario (baseline overrides stay intact in `ov`)
+  appliedScenario?: AppliedScenario | null;
+
+  // Inline notice shown when an upstream edit invalidates an applied What-if scenario
+  scenarioInvalidatedNotice?: ScenarioInvalidationNotice | null;
+
+  // Unique identifier for the current independent assessment journey
+  journeyId?: string | null;
+
+  // Identity of the saved plan record when saved or reopened from Saved Plans
+  savedPlanId?: string | null;
+
+  // Draft tracking for Personal Dashboard resume & sorting
+  lastAssessmentStep?: number; // 1..9
+  lastUpdatedAt?: string; // ISO timestamp
+
   f: FilterState;
   from: string; // Origin city
   weights?: ScoringWeights;
@@ -296,7 +383,71 @@ export interface RelocationState {
   // Initial Onboarding & Spatial Flow
   flowPhase?: 'onboarding' | 'workplace_select' | 'recommendations';
   wpConfirmed?: boolean;
+  originSelected?: boolean;
+  destinationSelected?: boolean;
+  preferredNeighbourhoodId?: number | null;
+  shortlistedIds?: number[];
+  lastDiscoveryStep?: 7 | 8;
+  // Salary input mode & transparent FY 2026-27 compensation metadata (optional for legacy saved plans)
   annualLpa?: number;
+  salaryInputMode?: SalaryInputMode;
+  manualMonthlyTakeHome?: number;
+  salaryAssumptions?: SalaryAssumptions;
+  salaryFinancialYear?: string;
+  salaryModelVersion?: string;
+  isLegacySalaryEstimate?: boolean;
+  salaryInputsConfirmed?: boolean;
+  // Office attendance & transportation calculation metadata (optional for legacy saved plans)
+  officeDaysPerWeek?: number; // 0..7 days/week (remote=0, hybrid=1-4, office=5, custom=6-7)
+  commuteAssumptions?: CommuteAssumptions;
+  commuteModelVersion?: string;
+  // Persisted resolved route metrics for the selected neighbourhood (backward-compatible)
+  resolvedRoute?: ResolvedRouteSnapshot | null;
+
+  // Accommodation inclusions & benchmark version metadata (Phase 2D; optional for legacy saved plans)
+  accommodationInclusions?: AccommodationInclusions;
+  benchmarkVersion?: string;
+
   journeyStartedAt?: number;
   isCompleted?: boolean;
 }
+
+export interface CommuteAssumptions {
+  workingWeeksPerMonth: number;
+  publicBaseFarePerTrip: number;
+  publicFarePerKm: number;
+  publicMonthlyPassCost: number;
+  twoWheelerFuelPricePerLitre: number;
+  twoWheelerMileageKmPerLitre: number;
+  twoWheelerMaintenancePerKm: number;
+  twoWheelerMonthlyParking: number;
+  twoWheelerFixedOwnershipMonthly: number;
+  carFuelPricePerLitre: number;
+  carMileageKmPerLitre: number;
+  carMaintenancePerKm: number;
+  carParkingAndTollsPerDay: number;
+  carFixedOwnershipMonthly: number;
+  cabBaseFarePerTrip: number;
+  cabFarePerKm: number;
+  comboPublicSharePct: number;
+}
+
+export type SalaryInputMode = 'estimate_from_ctc' | 'manual_take_home';
+
+export type EmployerPfMode = 'capped' | 'capped_15k' | 'actual_basic' | 'none';
+
+export interface SalaryAssumptions {
+  /** Percentage of annual CTC paid as variable/performance bonus (excluded from guaranteed monthly fixed pay). */
+  variablePayPct: number;
+  /** Basic salary as a percentage of annual fixed gross cash salary. */
+  basicPctOfFixed: number;
+  /** EPF wage base rule: 'capped' (₹25,000/mo statutory ceiling eff. 17 Sep 2026), 'capped_15k' (legacy ₹15,000/mo cap), 'actual_basic' (12% of basic), or 'none'. */
+  pfMode: EmployerPfMode;
+  /** Whether employer gratuity provision (4.81% of Basic) is included inside annual CTC. */
+  includeGratuity: boolean;
+  /** Gratuity provision rate as % of Basic salary (Payment of Gratuity Act formula 15/26/12 ≈ 4.81%). */
+  gratuityPctOfBasic: number;
+  /** Monthly state Professional Tax deducted from employee pay (constitutionally capped at ₹2,500/year under Art. 276(2)). */
+  professionalTaxMonthly: number;
+}
+

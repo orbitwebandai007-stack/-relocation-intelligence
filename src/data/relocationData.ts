@@ -22,6 +22,37 @@ import {
   WorkplaceHub,
 } from '../types';
 import { RouteInfo, computeStraightLineKm } from '../services/routingService';
+import {
+  DEFAULT_SALARY_ASSUMPTIONS,
+  SALARY_FINANCIAL_YEAR,
+  SALARY_MODEL_VERSION,
+  resolveAuthoritativeSalary,
+} from '../services/salaryCalculator';
+import {
+  COMMUTE_MODEL_VERSION,
+  DEFAULT_COMMUTE_ASSUMPTIONS,
+  calculateCommuteCosts,
+  resolveOfficeAttendance,
+} from '../services/commuteCalculator';
+import {
+  computeFinancialCore,
+  formatDisplayRate,
+  resolveCommuteMetrics,
+  routeInfoFromSnapshot,
+  sanitizeExpenseOverrides,
+  sanitizeMovingOverrides,
+} from '../services/financialCore';
+import {
+  BASE_RENT_BENCHMARKS,
+  BENCHMARK_LAST_REVIEWED,
+  BENCHMARK_VERSION,
+  PLANNING_ESTIMATE_SOURCE_LABEL,
+} from './benchmarks';
+import {
+  DEFAULT_ACCOMMODATION_INCLUSIONS,
+  calculateLivingExpenses,
+  calculateSymmetricMovingCosts,
+} from '../services/expenseCalculator';
 
 export const DEFAULT_SCORING_WEIGHTS: ScoringWeights = {
   affordability: 0.40,
@@ -39,16 +70,9 @@ export const STEPS = [
   'BLUEPRINT',
 ] as const;
 
-// Base rents benchmarked across 5 accommodation tiers:
+// Base rents across 5 accommodation tiers (configured planning estimates, not live market quotes):
 // [PG base, Shared room, Private room, 1 BHK, 2 BHK]
-export const BASE: Record<string, number[]> = {
-  blr: [8000, 6000, 11000, 18000, 28000],
-  ncr: [8500, 6000, 11000, 18000, 28000],
-  bom: [11000, 9000, 16000, 26000, 42000],
-  pun: [7000, 5000, 9000, 15000, 24000],
-  hyd: [7000, 5000, 9500, 15000, 24000],
-  che: [7000, 5000, 9500, 15000, 24000],
-};
+export const BASE: Record<string, number[]> = { ...BASE_RENT_BENCHMARKS };
 
 // Rich, extensible multi-city catalog supporting immediate addition of any Indian metropolis
 export const CITIES: Record<string, CityData> = {
@@ -61,9 +85,9 @@ export const CITIES: Record<string, CityData> = {
     defaultDepositMonths: 8,
     standardBrokerageMonths: 1,
     acMonthlyModifier: 1500,
-    description: 'India\'s tech capital with premier engineering clusters, moderate climate, but notable 6–10 month upfront deposit customs and corridor traffic.',
-    sourceName: 'MagicBricks & 99acres corridor indexing + RBI rental inflation calibration',
-    lastUpdated: 'Q1 2026',
+    description: 'India\'s tech capital with premier engineering clusters, moderate climate, commonly 6–10 month upfront deposit customs (not legally mandated) and corridor traffic.',
+    sourceName: PLANNING_ESTIMATE_SOURCE_LABEL,
+    lastUpdated: BENCHMARK_LAST_REVIEWED,
     hubs: [
       ['Outer Ring Road · Bellandur', 12.9387, 77.722],
       ['Whitefield · ITPL', 12.9698, 77.75],
@@ -98,9 +122,9 @@ export const CITIES: Record<string, CityData> = {
     defaultDepositMonths: 2,
     standardBrokerageMonths: 1,
     acMonthlyModifier: 6500,
-    description: 'Fast-paced corporate and financial hub with 16-lane expressways, extensive Metro reach, flexible 2-month deposits, but significant summer AC electricity spikes.',
-    sourceName: 'MagicBricks & 99acres corridor indexing + RBI rental inflation calibration',
-    lastUpdated: 'Q1 2026',
+    description: 'Fast-paced corporate and financial hub with expressways, extensive Metro reach, flexible 2–3 month deposit norms (statutory 2-mo cap in UP/Noida), and notable summer AC electricity loads.',
+    sourceName: PLANNING_ESTIMATE_SOURCE_LABEL,
+    lastUpdated: BENCHMARK_LAST_REVIEWED,
     hubs: [
       ['Cyber City · Gurugram', 28.495, 77.089],
       ['Golf Course Road · Gurugram', 28.443, 77.101],
@@ -135,9 +159,9 @@ export const CITIES: Record<string, CityData> = {
     defaultDepositMonths: 6,
     standardBrokerageMonths: 1,
     acMonthlyModifier: 3500,
-    description: 'Financial capital with unmatched coastal energy, local train lifelines, but India\'s highest square-foot residential rentals and compact space standards.',
-    sourceName: 'MagicBricks & 99acres corridor indexing + RBI rental inflation calibration',
-    lastUpdated: 'Q1 2026',
+    description: 'Financial capital with coastal energy, local train lifelines, high residential rentals, and compact space standards. Planning deposit default is 6 mo (actual agreements commonly range 2–6+ mo).',
+    sourceName: PLANNING_ESTIMATE_SOURCE_LABEL,
+    lastUpdated: BENCHMARK_LAST_REVIEWED,
     hubs: [
       ['Bandra-Kurla Complex (BKC)', 19.0665, 72.8688],
       ['Lower Parel / Worli', 18.995, 72.825],
@@ -166,9 +190,9 @@ export const CITIES: Record<string, CityData> = {
     defaultDepositMonths: 3,
     standardBrokerageMonths: 1,
     acMonthlyModifier: 1800,
-    description: 'Vibrant education and software hub with pleasant plateau weather, reasonable rental deposits, and self-contained IT townships in East and West corridors.',
-    sourceName: 'MagicBricks & 99acres corridor indexing + RBI rental inflation calibration',
-    lastUpdated: 'Q1 2026',
+    description: 'Vibrant education and software hub with pleasant plateau weather, commonly 2–4 month deposit planning assumptions, and IT townships in East and West corridors.',
+    sourceName: PLANNING_ESTIMATE_SOURCE_LABEL,
+    lastUpdated: BENCHMARK_LAST_REVIEWED,
     hubs: [
       ['Hinjewadi Phase 1 / Quadron', 18.5913, 73.7389],
       ['Kharadi · EON IT Park', 18.552, 73.945],
@@ -196,9 +220,9 @@ export const CITIES: Record<string, CityData> = {
     defaultDepositMonths: 2,
     standardBrokerageMonths: 0.5,
     acMonthlyModifier: 3000,
-    description: 'Rapidly growing tech powerhouse with wide arterial ring roads, high-rise gated communities, generous living space, and landlord-friendly 2-month deposits.',
-    sourceName: 'MagicBricks & 99acres corridor indexing + RBI rental inflation calibration',
-    lastUpdated: 'Q1 2026',
+    description: 'Rapidly growing tech powerhouse with wide arterial ring roads, high-rise gated communities, generous living space, and common 2–3 month deposit planning assumptions.',
+    sourceName: PLANNING_ESTIMATE_SOURCE_LABEL,
+    lastUpdated: BENCHMARK_LAST_REVIEWED,
     hubs: [
       ['HITEC City · Cyber Towers', 17.4475, 78.3762],
       ['Gachibowli · Wipro Circle', 17.4401, 78.3489],
@@ -226,9 +250,9 @@ export const CITIES: Record<string, CityData> = {
     defaultDepositMonths: 5,
     standardBrokerageMonths: 1,
     acMonthlyModifier: 4000,
-    description: 'Major SaaS, automotive, and deep tech capital along the scenic OMR corridor with strong cultural roots, metro reach, and moderate living expenses.',
-    sourceName: 'MagicBricks & 99acres corridor indexing + RBI rental inflation calibration',
-    lastUpdated: 'Q1 2026',
+    description: 'Major SaaS, automotive, and deep tech capital along the OMR corridor with metro reach and moderate living expenses. TN Tenancy Act sets a 3-mo default deposit unless agreed otherwise.',
+    sourceName: PLANNING_ESTIMATE_SOURCE_LABEL,
+    lastUpdated: BENCHMARK_LAST_REVIEWED,
     hubs: [
       ['OMR · Tidel Park', 12.9897, 80.2483],
       ['Sholinganallur Junction', 12.901, 80.227],
@@ -366,12 +390,23 @@ export const INITIAL_STATE: RelocationState = {
   wp: null,
   wpConfirmed: false,
   flowPhase: 'onboarding',
-  annualLpa: 18,
-  sal: 115000, // Destination take-home (~18 LPA)
-  currentSal: 80000, // Current take-home in origin city
-  currentExpenses: 42000, // Current monthly living expenses
-  tgt: 30000,
-  tm: 'target',
+  annualLpa: undefined,
+  salaryInputMode: 'estimate_from_ctc',
+  manualMonthlyTakeHome: undefined,
+  salaryAssumptions: { ...DEFAULT_SALARY_ASSUMPTIONS },
+  salaryFinancialYear: SALARY_FINANCIAL_YEAR,
+  salaryModelVersion: SALARY_MODEL_VERSION,
+  salaryInputsConfirmed: false,
+  officeDaysPerWeek: undefined,
+  commuteAssumptions: { ...DEFAULT_COMMUTE_ASSUMPTIONS },
+  commuteModelVersion: COMMUTE_MODEL_VERSION,
+  accommodationInclusions: { ...DEFAULT_ACCOMMODATION_INCLUSIONS },
+  benchmarkVersion: BENCHMARK_VERSION,
+  sal: 0,
+  currentSal: 0,
+  currentExpenses: 0,
+  tgt: 0,
+  tm: 'calc',
   com: 0,
   acc: 'alone',
   prop: 'b1',
@@ -382,47 +417,100 @@ export const INITIAL_STATE: RelocationState = {
   sel: [],
   ov: {},
   f: { r: '', c: '', a: '', q: '' },
-  from: 'Lucknow',
+  from: '',
 };
 
-export const createFreshJourney = (): RelocationState => ({
-  ...INITIAL_STATE,
-  v: 'step',
-  st: 0,
-  max: 0,
-  tab: 'rep',
-  city: 'blr',
-  wp: null,
-  wpConfirmed: false,
-  flowPhase: 'onboarding',
-  annualLpa: 18,
-  sal: 115000,
-  currentSal: 80000,
-  currentExpenses: 42000,
-  tgt: 30000,
-  tm: 'target',
-  com: 0,
-  acc: 'alone',
-  prop: 'b1',
-  food: 'mix',
-  tr: 'combo',
-  life: 'mod',
-  maxc: 35,
-  sel: [],
-  ov: {},
-  f: { r: '', c: '', a: '', q: '' },
-  from: 'Lucknow',
-  depositMonthsOverride: undefined,
-  brokerageOverride: undefined,
-  moversOverride: undefined,
-  setupOverride: undefined,
-  utilityDepositOverride: undefined,
-  travelTransitOverride: undefined,
-  availableSavings: undefined,
-  investmentReturnRate: undefined,
-  journeyStartedAt: Date.now(),
-  isCompleted: false,
-});
+export const generateJourneyId = (): string =>
+  `journey_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+export const createFreshJourney = (
+  overrides: Partial<RelocationState> = {}
+): RelocationState => {
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  // Backward compatibility: if a caller explicitly passes a legacy stored `sal > 0`
+  // without specifying `salaryInputMode` or `salaryModelVersion`, keep it as legacy
+  // instead of stamping the FY 2026-27 model version onto old figures.
+  const hasExplicitLegacySal =
+    typeof overrides.sal === 'number' &&
+    overrides.sal > 0 &&
+    overrides.salaryInputMode === undefined &&
+    overrides.salaryModelVersion === undefined;
+  const hasExplicitLegacyCommute =
+    overrides.commuteModelVersion === undefined &&
+    overrides.officeDaysPerWeek === undefined &&
+    hasExplicitLegacySal;
+  const hasExplicitLegacyBenchmarks =
+    overrides.benchmarkVersion === undefined && hasExplicitLegacySal;
+
+  return {
+    ...INITIAL_STATE,
+    v: 'step',
+    st: 0,
+    max: 0,
+    tab: 'rep',
+    city: 'blr',
+    wp: null,
+    wpConfirmed: false,
+    originSelected: false,
+    destinationSelected: false,
+    flowPhase: 'onboarding',
+    annualLpa: undefined,
+    salaryInputMode: hasExplicitLegacySal ? undefined : 'estimate_from_ctc',
+    manualMonthlyTakeHome: undefined,
+    salaryAssumptions: hasExplicitLegacySal
+      ? undefined
+      : { ...DEFAULT_SALARY_ASSUMPTIONS },
+    salaryFinancialYear: hasExplicitLegacySal ? undefined : SALARY_FINANCIAL_YEAR,
+    salaryModelVersion: hasExplicitLegacySal ? undefined : SALARY_MODEL_VERSION,
+    salaryInputsConfirmed: false,
+    officeDaysPerWeek: undefined,
+    commuteAssumptions: hasExplicitLegacyCommute
+      ? undefined
+      : { ...DEFAULT_COMMUTE_ASSUMPTIONS },
+    commuteModelVersion: hasExplicitLegacyCommute ? undefined : COMMUTE_MODEL_VERSION,
+    accommodationInclusions: hasExplicitLegacyBenchmarks
+      ? undefined
+      : { ...DEFAULT_ACCOMMODATION_INCLUSIONS },
+    benchmarkVersion: hasExplicitLegacyBenchmarks ? undefined : BENCHMARK_VERSION,
+    sal: 0,
+    currentSal: 0,
+    currentExpenses: 0,
+    tgt: 0,
+    tm: 'calc',
+    com: 0,
+    acc: 'alone',
+    prop: 'b1',
+    food: 'mix',
+    tr: 'combo',
+    life: 'mod',
+    maxc: 35,
+    sel: [],
+    preferredNeighbourhoodId: null,
+    shortlistedIds: [],
+    lastDiscoveryStep: undefined,
+    ov: {},
+    f: { r: '', c: '', a: '', q: '' },
+    from: '',
+    depositMonthsOverride: undefined,
+    brokerageOverride: undefined,
+    moversOverride: undefined,
+    setupOverride: undefined,
+    utilityDepositOverride: undefined,
+    travelTransitOverride: undefined,
+    availableSavings: undefined,
+    investmentReturnRate: undefined,
+    appliedScenario: null,
+    scenarioInvalidatedNotice: null,
+    journeyId: generateJourneyId(),
+    savedPlanId: null,
+    lastAssessmentStep: 1,
+    lastUpdatedAt: nowIso,
+    journeyStartedAt: nowMs,
+    isCompleted: false,
+    ...overrides,
+  };
+};
 
 
 // Utilities
@@ -469,26 +557,36 @@ export const estimateExpenses = (
   area: [string, number, number, number],
   wp: WorkplaceHub,
   useOverrides: boolean,
-  state: RelocationState
+  state: RelocationState,
+  routeInfo?: RouteInfo | null
 ): EstimationResult => {
   const cityData = CITIES[city] || CITIES.blr;
   const km = haversineDistance(area[1], area[2], wp.lat, wp.lng);
-  const rd = +(km * 1.38).toFixed(1); // Calibrated real road distance multiplier
-  const lm = { bud: 0.85, mod: 1.0, comf: 1.25 }[state.life];
-  const accommodationCategory = PROPERTIES[state.prop][1];
 
-  // Transportation calculations based on mode and road distance
-  const pub = 800 + rd * 60;
-  const cab = rd * 616;
-  const tr = {
-    pub,
-    two: 1500 + rd * 70,
-    car: 5000 + rd * 150,
-    cab,
-    combo: 0.55 * pub + 0.45 * cab,
-  }[state.tr];
+  // Route distance precedence: 1) valid live routeInfo, 2) matching persisted snapshot, 3) modeled haversine * 1.38
+  const persistedMatch =
+    state.resolvedRoute &&
+    state.resolvedRoute.hasValidRoute &&
+    state.resolvedRoute.areaName === area[0] &&
+    Number.isFinite(state.resolvedRoute.roadKm)
+      ? state.resolvedRoute
+      : null;
 
-  // Traffic congestion calibration by transport mode
+  const hasValidRouteInfo = Boolean(
+    routeInfo &&
+      !routeInfo.isFallback &&
+      typeof routeInfo.distanceKm === 'number' &&
+      Number.isFinite(routeInfo.distanceKm) &&
+      routeInfo.distanceKm >= 0
+  );
+
+  const rd = hasValidRouteInfo
+    ? +(routeInfo!.distanceKm!).toFixed(1)
+    : persistedMatch
+    ? +persistedMatch.roadKm.toFixed(1)
+    : +(km * 1.38).toFixed(1);
+
+  // Traffic congestion calibration by transport mode (used only when no resolved route duration exists)
   const minutesPerKm = {
     pub: 3.2,
     two: 2.2,
@@ -496,51 +594,60 @@ export const estimateExpenses = (
     cab: 2.9,
     combo: 2.8,
   }[state.tr];
-  const min = Math.max(10, Math.round(rd * minutesPerKm + 5));
+  const fallbackMin = Math.max(10, Math.round(rd * minutesPerKm + 5));
+  const min =
+    hasValidRouteInfo && typeof routeInfo?.estimatedPeakDurationMin === 'number'
+      ? Math.round(routeInfo.estimatedPeakDurationMin)
+      : persistedMatch && Number.isFinite(persistedMatch.peakMin)
+      ? Math.round(persistedMatch.peakMin)
+      : fallbackMin;
 
-  // Food costs based on routine and lifestyle tier
-  const foodBase = { cook: 6500, mix: 9000, out: 13000 }[state.food] * lm;
+  // Validate manual expense overrides once so manual `trans` budget passes cleanly into commuteCalculator
+  const validOverrides =
+    useOverrides && state.ov ? sanitizeExpenseOverrides(state.ov).overrides : {};
 
-  // Utility costs including city-specific power adjustments (e.g. NCR AC power)
-  const baseUtil =
-    accommodationCategory === 'pg'
-      ? 500
-      : accommodationCategory === 'share'
-      ? 1200
-      : state.prop === 'b2'
-      ? 3200
-      : 2200;
-  const util = baseUtil + (accommodationCategory !== 'pg' ? cityData.acMonthlyModifier : 0);
+  // Centralized commute calculation engine (preserves legacy estimate only for untouched legacy plans)
+  const { officeDaysPerWeek, isLegacyDefaultAttendance } = resolveOfficeAttendance(state);
+  const isLegacyCommute = state.commuteModelVersion !== COMMUTE_MODEL_VERSION;
+  const commuteCalc = calculateCommuteCosts({
+    oneWayRoadKm: rd,
+    oneWayDurationMin: min,
+    baselineDurationMin: hasValidRouteInfo
+      ? routeInfo?.baselineDurationMin ?? null
+      : persistedMatch?.baselineMin ?? null,
+    transportMode: state.tr,
+    officeDaysPerWeek,
+    assumptions: state.commuteAssumptions,
+    manualMonthlyOverride: validOverrides.trans,
+    routeSource: hasValidRouteInfo
+      ? routeInfo?.dataSource || 'Resolved road routing'
+      : persistedMatch
+      ? persistedMatch.routeSource || 'Saved road route snapshot'
+      : 'Modeled fallback estimate',
+    isModeledFallback: !(hasValidRouteInfo || persistedMatch),
+    isLegacyDefaultAttendance,
+    isLegacyEstimate: isLegacyCommute,
+  });
 
-  // Internet & mobile
-  const net = accommodationCategory === 'pg' ? 700 : 1100;
+  // Centralized living expense calculator (handles PG/shared inclusions, prevents double-counting,
+  // preserves legacy saved plans without silent recalculation, and applies validated overrides)
+  const livingResult = calculateLivingExpenses({
+    cityKey: city,
+    propType: state.prop,
+    rentMonthly: Math.round(calculateRent(city, area[3], state.prop)),
+    commuteMonthly: Math.round(commuteCalc.totalMonthlyCost),
+    foodHabit: state.food,
+    lifestyleTier: state.life,
+    acMonthlyModifier: cityData.acMonthlyModifier,
+    accommodationInclusions: state.accommodationInclusions,
+    overrides: validOverrides,
+    useOverrides,
+    benchmarkVersion: state.benchmarkVersion,
+    commuteIsOverride: commuteCalc.isManualOverride,
+  });
 
-  // Personal & entertainment
-  const pers = 3200 * lm;
-  const ent = 3500 * lm;
-  const oth = 2200;
-
-  const e: ExpenseBreakdown = {
-    rent: Math.round(calculateRent(city, area[3], state.prop)),
-    food: Math.round(foodBase),
-    trans: Math.round(tr),
-    util: Math.round(util),
-    net: Math.round(net),
-    pers: Math.round(pers),
-    ent: Math.round(ent),
-    oth: Math.round(oth),
-  };
-
-  // Apply custom user overrides if enabled
-  if (useOverrides && state.ov) {
-    for (const key of Object.keys(e) as ExpenseCategory[]) {
-      if (state.ov[key] !== undefined && state.ov[key] !== null) {
-        e[key] = state.ov[key]!;
-      }
-    }
-  }
-
-  const tot = Object.values(e).reduce((s, v) => s + v, 0);
+  const e: ExpenseBreakdown = livingResult.breakdown;
+  const tot = livingResult.total;
   const sav = state.sal - tot - state.com;
 
   return {
@@ -568,100 +675,18 @@ export function calculateMovingCosts(
   state: RelocationState
 ): MovingCostBreakdown {
   const cityData = CITIES[destCityKey] || CITIES.blr;
-
-  // 1. Security Deposit: customizable months of rent based on local customs (Recoverable)
-  const depositMonths =
-    state.depositMonthsOverride !== undefined
-      ? state.depositMonthsOverride
-      : cityData.defaultDepositMonths;
-  const securityDeposit = Math.round(rentMonthly * depositMonths);
-
-  // 2. Refundable Utility Deposit (Electricity meter, gas connection, society caution bond)
-  const refundableUtilityDeposit =
-    state.utilityDepositOverride !== undefined
-      ? state.utilityDepositOverride
-      : propType.startsWith('pg')
-      ? 2000
-      : 5000;
-  const totalRecoverableCapital = securityDeposit + refundableUtilityDeposit;
-
-  // 3. Brokerage Fee: standard 1 month rent or direct owner (0) (Non-Recoverable)
-  const brokerageMonths =
-    state.brokerageOverride !== undefined
-      ? state.brokerageOverride
-      : cityData.standardBrokerageMonths;
-  const brokerageFee = Math.round(rentMonthly * brokerageMonths);
-
-  // 4. Inter-City Movers & Packers (Non-Recoverable)
-  let defaultMovers = 22000;
-  const isSameCity =
-    fromCityName.toLowerCase().trim() === cityData.name.toLowerCase().trim();
-
-  if (isSameCity) {
-    defaultMovers = 9000;
-  } else {
-    const lowerFrom = fromCityName.toLowerCase().trim();
-    if (lowerFrom.includes('pune') && destCityKey === 'blr') defaultMovers = 24000;
-    else if (lowerFrom.includes('mumbai') && destCityKey === 'blr') defaultMovers = 28000;
-    else if (lowerFrom.includes('delhi') && destCityKey === 'blr') defaultMovers = 34000;
-    else if (lowerFrom.includes('hyderabad') && destCityKey === 'blr') defaultMovers = 20000;
-    else if (lowerFrom.includes('chennai') && destCityKey === 'blr') defaultMovers = 16000;
-    else defaultMovers = 26000;
-  }
-
-  // Adjust moving cost by accommodation scale
-  const isLarge = propType === 'b2';
-  const isSmall = propType.startsWith('pg') || propType === 'sr';
-  const scaleMultiplier = isLarge ? 1.3 : isSmall ? 0.6 : 1.0;
-  const moversPackers =
-    state.moversOverride !== undefined
-      ? state.moversOverride
-      : Math.round(defaultMovers * scaleMultiplier);
-
-  // 5. Travel & Transit Expenses (Relocation flight/train tickets, cabs) (Non-Recoverable)
-  const defaultTravel = isSameCity ? 2500 : 9000;
-  const travelAndTransit =
-    state.travelTransitOverride !== undefined
-      ? state.travelTransitOverride
-      : defaultTravel;
-
-  // 6. Initial Setup Reserve (Wi-Fi installation, society move-in fee, basic kitchen restocking)
-  const defaultSetup = propType.startsWith('pg') ? 7000 : 20000;
-  const initialSetupReserve =
-    state.setupOverride !== undefined ? state.setupOverride : defaultSetup;
-
-  const totalNonRecoverableCost =
-    brokerageFee + moversPackers + travelAndTransit + initialSetupReserve;
-
-  // Total Day-1 Liquidity Required (A + B)
-  const totalDay1CashRequired = totalRecoverableCapital + totalNonRecoverableCost;
-
-  return {
-    securityDeposit,
-    depositMonths,
-    refundableUtilityDeposit,
-    totalRecoverableCapital,
-    brokerageFee,
-    brokerageMonths,
-    moversPackers,
-    travelAndTransit,
-    initialSetupReserve,
-    totalNonRecoverableCost,
-    totalDay1CashRequired,
-    totalMovingOutlay: totalDay1CashRequired,
-    assumptions: {
-      depositRule: `${depositMonths} months rent (${cityData.depositMonthsRange[0]}–${cityData.depositMonthsRange[1]} mo customary in ${cityData.name})`,
-      brokerageRule:
-        brokerageMonths === 0
-          ? '0 Brokerage (Direct owner / NoBroker)'
-          : `${brokerageMonths} month rent (Standard local agent commission)`,
-      movingDistanceTier: isSameCity
-        ? 'Intra-city relocation vehicle & labor'
-        : `Inter-city transport from ${fromCityName || 'Origin'} to ${cityData.name}`,
-      setupRule: 'Society move-in fee, fiber activation & domestic starter restocking',
-      recoverableNote: 'Security deposit and utility meter deposits are refundable upon lease exit; not a sunk economic cost.',
-    },
-  };
+  return calculateSymmetricMovingCosts({
+    fromCityName,
+    destCityKey,
+    destCityName: cityData.name,
+    destWorkplaceName: state.wp?.name ?? null,
+    rentMonthly,
+    propType,
+    defaultDepositMonths: cityData.defaultDepositMonths,
+    depositMonthsRange: cityData.depositMonthsRange,
+    standardBrokerageMonths: cityData.standardBrokerageMonths,
+    state,
+  });
 }
 
 /**
@@ -681,58 +706,96 @@ export function evaluateRelocationVerdict(
   const cityData = CITIES[destCity] || CITIES.blr;
   const targetSavings = getTarget(state);
 
-  // 1. Financial Baseline
-  const currentSal = state.currentSal || 70000;
-  const currentExpenses = state.currentExpenses || 42000;
-  const currentSavings = Math.max(0, currentSal - currentExpenses - state.com);
-  const currentSavingsRate = Math.round((currentSavings / currentSal) * 100);
+  // 1. Financial Baseline & Destination Financials (honor Step 08 appliedScenario, else Step 07 overrides)
+  const currentSal = state.currentSal ?? 0;
+  const currentExpenses = state.currentExpenses ?? 0;
+  const commitments = state.com ?? 0;
 
-  // 2. Destination Financials
-  const destSavings = chosenArea.x.sav;
-  const destSavingsRate = Math.round((destSavings / state.sal) * 100);
-  const savingsDeltaMonthly = destSavings - currentSavings;
-  const netAnnualRelocationGain = savingsDeltaMonthly * 12;
+  const applied = state.appliedScenario;
+  const activeWp = state.wp || {
+    name: cityData.hubs[0][0],
+    lat: cityData.hubs[0][1],
+    lng: cityData.hubs[0][2],
+  };
+  const overrideEst = estimateExpenses(
+    destCity,
+    chosenArea.a,
+    activeWp,
+    true,
+    state,
+    chosenArea.route ?? null
+  );
+  const resolvedSalary = resolveAuthoritativeSalary(state);
+  const destSal = resolvedSalary.authoritativeMonthlyTakeHome;
+  const destRent = applied ? applied.adjustedRent : overrideEst.e.rent;
+  const destFood =
+    applied && applied.adjustedFood !== undefined
+      ? applied.adjustedFood
+      : overrideEst.e.food;
+  const destTrans = applied ? applied.adjustedCommute : overrideEst.e.trans;
+  const destUtil = applied ? applied.adjustedUtilities : overrideEst.e.util;
+  const destExpenses = applied ? applied.adjustedMonthlyExpenses : overrideEst.tot;
 
-  // 3. Dual Payback Period Calculations:
-  // - Economic Cost Recovery: Non-recoverable relocation expenses / additional monthly savings
-  // - Liquidity Recovery: Total Day-1 upfront capital requirement / additional monthly savings
-  let economicPaybackMonths: number | null = null;
-  let liquidityPaybackMonths: number | null = null;
-  let paybackStatusText = '';
+  const effectiveNonRecoverable = applied
+    ? applied.adjustedNonRecoverableCost
+    : movingCosts.totalNonRecoverableCost;
+  const effectiveDeposit = applied ? applied.adjustedDeposit : movingCosts.securityDeposit;
+  const effectiveDay1Cash = applied
+    ? applied.adjustedDay1Cash
+    : movingCosts.totalDay1CashRequired;
 
-  if (savingsDeltaMonthly > 0) {
-    economicPaybackMonths = +(
-      movingCosts.totalNonRecoverableCost / savingsDeltaMonthly
-    ).toFixed(1);
-    liquidityPaybackMonths = +(
-      movingCosts.totalDay1CashRequired / savingsDeltaMonthly
-    ).toFixed(1);
-    paybackStatusText = `Sunk moving cost (${formatINR(
-      movingCosts.totalNonRecoverableCost
-    )}) recouped in ${economicPaybackMonths} mo; full Day-1 cash lock (${formatINR(
-      movingCosts.totalDay1CashRequired
-    )}) amortized in ${liquidityPaybackMonths} mo.`;
-  } else {
-    paybackStatusText =
-      'Relocation does not achieve financial payback under this scenario: additional monthly savings are non-positive compared to your current city baseline.';
-  }
+  const core = computeFinancialCore({
+    currentTakeHome: currentSal,
+    currentLiving: currentExpenses,
+    commitments,
+    projectedTakeHome: destSal,
+    projectedLiving: destExpenses,
+    refundableDeposit: effectiveDeposit,
+    refundableUtilityDeposit: movingCosts.refundableUtilityDeposit,
+    nonRefundableCost: effectiveNonRecoverable,
+    totalUpfrontCashOverride: effectiveDay1Cash,
+  });
+
+  const {
+    currentSavings,
+    projectedSavings: destSavings,
+    additionalMonthlySavings: savingsDeltaMonthly,
+    annualSavingsDiff: netAnnualRelocationGain,
+    currentSavingsRate,
+    projectedSavingsRate: destSavingsRate,
+    economicRecoveryMonths: economicPaybackMonths,
+    liquidityRecoveryMonths: liquidityPaybackMonths,
+  } = core;
+
+  // Preserve existing rounded-integer classification boundary behavior without altering thresholds
+  const destSavingsRateThreshold =
+    destSavingsRate !== null ? Math.round(destSavingsRate) : null;
+  const destSavingsRateLabel = formatDisplayRate(destSavingsRate);
+
+  // 3. Dual Payback Period Status Text
+  const paybackStatusText =
+    savingsDeltaMonthly > 0 && economicPaybackMonths !== null && liquidityPaybackMonths !== null
+      ? `Non-refundable moving cost (${formatINR(
+          effectiveNonRecoverable
+        )}) recouped in ${economicPaybackMonths} mo; full Day-1 cash (${formatINR(
+          effectiveDay1Cash
+        )}) recovered in ${liquidityPaybackMonths} mo.`
+      : 'Relocation does not achieve financial payback under this scenario: additional monthly savings are non-positive compared to your current city baseline.';
 
   // 4. Financial Safety & Emergency Reserves
   // Essential monthly baseline = Rent + 75% Food + Commute + Utilities
   const essentialMonthlyExpenses =
-    chosenArea.x.e.rent +
-    Math.round(chosenArea.x.e.food * 0.75) +
-    chosenArea.x.e.trans +
-    chosenArea.x.e.util;
+    destRent + Math.round(destFood * 0.75) + destTrans + destUtil;
   const emergencyFund3Months = essentialMonthlyExpenses * 3;
   const emergencyFund6Months = essentialMonthlyExpenses * 6;
   const safeRelocationRunwayRequired =
-    movingCosts.totalDay1CashRequired + emergencyFund3Months;
+    effectiveDay1Cash + emergencyFund3Months;
   const availableSavings = state.availableSavings || 0;
   const readinessGap = Math.max(0, safeRelocationRunwayRequired - availableSavings);
 
-  // 5. Commute time
-  const travelMin = chosenArea.drivingMin ?? chosenArea.x.min;
+  // 5. Commute time (centralized fallback hierarchy matching all screens)
+  const resolvedCommute = resolveCommuteMetrics(chosenArea, state.resolvedRoute);
+  const travelMin = resolvedCommute.effectiveMin;
 
   // --- PILLAR EVALUATION ---
   // Pillar 1: Monthly Surplus Growth
@@ -762,25 +825,32 @@ export function evaluateRelocationVerdict(
 
   // Pillar 2: Savings Rate Health
   let ratePillar: VerdictPillar;
-  if (destSavingsRate >= 28) {
+  if (destSavingsRateThreshold === null) {
+    ratePillar = {
+      label: 'Savings Rate Quality',
+      status: 'fail',
+      metric: 'Unavailable',
+      detail: 'Savings rate cannot be calculated because destination take-home income is zero or missing.',
+    };
+  } else if (destSavingsRateThreshold >= 28) {
     ratePillar = {
       label: 'Savings Rate Quality',
       status: 'pass',
-      metric: `${destSavingsRate}% net`,
+      metric: `${destSavingsRateLabel} net`,
       detail: `Outstanding wealth retention; comfortably exceeds the 20% financial independence benchmark.`,
     };
-  } else if (destSavingsRate >= 18) {
+  } else if (destSavingsRateThreshold >= 18) {
     ratePillar = {
       label: 'Savings Rate Quality',
       status: 'warning',
-      metric: `${destSavingsRate}% net`,
+      metric: `${destSavingsRateLabel} net`,
       detail: `Healthy savings cushion, slightly below high-savings potential due to fixed living allocations.`,
     };
   } else {
     ratePillar = {
       label: 'Savings Rate Quality',
       status: 'fail',
-      metric: `${destSavingsRate}% net`,
+      metric: `${destSavingsRateLabel} net`,
       detail: `Tight liquidity cushion; living expenses consume over 82% of your take-home pay.`,
     };
   }
@@ -792,28 +862,28 @@ export function evaluateRelocationVerdict(
       label: 'Capital Payback Feasibility',
       status: 'fail',
       metric: 'No Payback',
-      detail: `Additional monthly savings are non-positive. Sunk moving costs (${formatINR(movingCosts.totalNonRecoverableCost)}) cannot be amortized.`,
+      detail: `Additional monthly savings are non-positive. Non-refundable moving costs (${formatINR(effectiveNonRecoverable)}) cannot be recovered.`,
     };
   } else if (economicPaybackMonths !== null && economicPaybackMonths <= 6) {
     liquidityPillar = {
       label: 'Capital Payback Feasibility',
       status: 'pass',
       metric: `${economicPaybackMonths} mo (Economic)`,
-      detail: `Sunk relocation costs (${formatINR(movingCosts.totalNonRecoverableCost)}) recouped in ${economicPaybackMonths} mo; Day-1 cash (${formatINR(movingCosts.totalDay1CashRequired)}) amortized in ${liquidityPaybackMonths} mo.`,
+      detail: `Non-refundable costs (${formatINR(effectiveNonRecoverable)}) recouped in ${economicPaybackMonths} mo; Day-1 cash (${formatINR(effectiveDay1Cash)}) recovered in ${liquidityPaybackMonths} mo.`,
     };
   } else if (economicPaybackMonths !== null && economicPaybackMonths <= 14) {
     liquidityPillar = {
       label: 'Capital Payback Feasibility',
       status: 'warning',
       metric: `${economicPaybackMonths} mo (Economic)`,
-      detail: `Recouping sunk costs requires ${economicPaybackMonths} mo; recovering total Day-1 cash outlay takes ${liquidityPaybackMonths} mo of surplus.`,
+      detail: `Recouping non-refundable costs requires ${economicPaybackMonths} mo; recovering total Day-1 cash outlay takes ${liquidityPaybackMonths} mo of surplus.`,
     };
   } else {
     liquidityPillar = {
       label: 'Capital Payback Feasibility',
       status: 'fail',
       metric: `${economicPaybackMonths} mo (Economic)`,
-      detail: `High upfront capital friction (${economicPaybackMonths} mo to recover sunk fees, ${liquidityPaybackMonths} mo for full cash lock).`,
+      detail: `High upfront capital friction (${economicPaybackMonths} mo to recover non-refundable fees, ${liquidityPaybackMonths} mo for full cash lock).`,
     };
   }
 
@@ -857,24 +927,24 @@ export function evaluateRelocationVerdict(
 
   if (destSavings < 0 || failCount >= 2 || savingsDeltaMonthly < -5000) {
     status = 'high_financial_risk';
-    badgeLabel = 'High Financial Risk';
-    headline = 'Relocation creates negative cashflow or severe savings erosion';
-    rationale = `Moving to ${chosenArea.a[0]}, ${cityData.name} leaves a monthly disposable surplus of only ${formatINR(destSavings)}/mo. This creates a net financial penalty compared to staying in ${state.from}. We advise negotiating a higher in-hand package or selecting a more affordable residential corridor.`;
+    badgeLabel = 'Financially challenging';
+    headline = 'Relocation reduces your monthly savings or creates a shortfall';
+    rationale = `Moving to ${chosenArea.a[0]}, ${cityData.name} leaves estimated monthly savings of ${formatINR(destSavings)}/mo (${savingsDeltaMonthly >= 0 ? `+${formatINR(savingsDeltaMonthly)}` : formatINR(savingsDeltaMonthly)} vs. ${state.from}). Consider negotiating a higher offer or evaluating a lower-cost neighbourhood.`;
   } else if (passCount >= 3 && failCount === 0) {
     status = 'highly_favourable';
-    badgeLabel = 'Highly Favourable';
-    headline = 'Strong career and wealth expansion opportunity';
-    rationale = `This relocation generates ${formatINR(savingsDeltaMonthly)}/mo in incremental cashflow (${destSavingsRate}% savings rate) with an estimated peak commute of ${travelMin} minutes. Sunk relocation expenses of ${formatINR(movingCosts.totalNonRecoverableCost)} are recovered in ${economicPaybackMonths} months.`;
+    badgeLabel = 'Financially favourable';
+    headline = `Moving to ${cityData.name} adds an estimated ${formatINR(Math.max(0, savingsDeltaMonthly))} to your monthly savings.`;
+    rationale = `Even after accounting for rent and everyday living costs in ${chosenArea.a[0]}, your monthly savings grow to ${formatINR(destSavings)} (${destSavingsRateLabel} savings rate) with an estimated ${travelMin}-minute commute. Non-refundable relocation costs (${formatINR(effectiveNonRecoverable)}) are recovered in ~${economicPaybackMonths} months.`;
   } else if (commutePillar.status === 'fail' && surplusPillar.status === 'pass') {
     status = 'favourable_tradeoffs';
-    badgeLabel = 'Favourable with Commute Trade-offs';
-    headline = 'Substantial wealth gain with notable transit overhead';
-    rationale = `Financially, your bankable surplus increases by ${formatINR(savingsDeltaMonthly)}/mo (+${formatINR(netAnnualRelocationGain)}/yr). However, the ${travelMin} min one-way peak drive represents a real daily time tax. Hybrid flexibility will be essential.`;
+    badgeLabel = 'Balanced outcome';
+    headline = 'Strong monthly savings gain with longer daily commute trade-offs';
+    rationale = `Financially, your monthly savings increase by ${formatINR(savingsDeltaMonthly)}/mo (${formatINR(netAnnualRelocationGain)}/yr est.). However, the ~${travelMin}-minute one-way commute exceeds your ${state.maxc}-minute preference.`;
   } else {
     status = 'marginal_gain';
-    badgeLabel = 'Marginal Gain / Capital Intensive';
-    headline = 'Viable lifestyle parity, but capital lock requires caution';
-    rationale = `Monthly savings increase modestly by ${formatINR(savingsDeltaMonthly)}/mo. While monthly cashflow remains solvent, the ${cityData.defaultDepositMonths}-month rental deposit and setup fees lock ${formatINR(movingCosts.totalDay1CashRequired)} upfront on Day 1.`;
+    badgeLabel = 'Balanced outcome';
+    headline = 'Moderate financial outcome requiring careful upfront budgeting';
+    rationale = `Monthly savings change by ${savingsDeltaMonthly >= 0 ? `+${formatINR(savingsDeltaMonthly)}` : formatINR(savingsDeltaMonthly)}/mo. While cashflow remains positive, the ${movingCosts.depositMonths}-month deposit and setup fees require ${formatINR(effectiveDay1Cash)} upfront.`;
   }
 
   return {
@@ -891,7 +961,7 @@ export function evaluateRelocationVerdict(
     economicPaybackMonths,
     liquidityPaybackMonths,
     paybackStatusText,
-    paybackMonths: economicPaybackMonths ?? 999,
+    paybackMonths: economicPaybackMonths,
     netAnnualRelocationGain,
     currentSavings,
     destSavings,
@@ -945,10 +1015,30 @@ export const calculateNeighbourhoods = (
 
   const availableLivingBudget = Math.max(1, state.sal - state.com - target);
 
+  // Sanitize depositMonthsOverride once for all areas (validates >= 0, rejects negative/non-finite)
+  const sanitizedMoving = sanitizeMovingOverrides(state);
+  const resolvedDepositMonths =
+    sanitizedMoving.depositMonthsOverride !== undefined
+      ? sanitizedMoving.depositMonthsOverride
+      : cityData.defaultDepositMonths;
+  const isCustomDepositMonths = sanitizedMoving.depositMonthsOverride !== undefined;
+
   // 1. First pass: compute core financial and spatial values for each area
   const rawList = areas.map((a, i) => {
-    const x = estimateExpenses(city, a, wpObj, false, state);
-    const route = routeMap?.get(a[0]);
+    const liveRoute = routeMap?.get(a[0]);
+    const persisted =
+      state.resolvedRoute &&
+      state.resolvedRoute.hasValidRoute &&
+      state.resolvedRoute.areaName === a[0]
+        ? state.resolvedRoute
+        : null;
+    const route =
+      liveRoute && !liveRoute.isFallback
+        ? liveRoute
+        : persisted
+        ? routeInfoFromSnapshot(persisted)
+        : liveRoute;
+    const x = estimateExpenses(city, a, wpObj, false, state, route);
 
     const straightLine = computeStraightLineKm(a[1], a[2], wpObj.lat, wpObj.lng);
     const hasValidRoute = Boolean(route && !route.isFallback && route.distanceKm !== null);
@@ -964,7 +1054,7 @@ export const calculateNeighbourhoods = (
     const effectiveDrivingMin = peakMin;
 
     const rentToIncomeRatio = +(x.e.rent / Math.max(1, state.sal)).toFixed(3);
-    const depositRequired = x.e.rent * cityData.defaultDepositMonths;
+    const depositRequired = Math.round(x.e.rent * resolvedDepositMonths);
 
     // 1. Affordability Score (40%): Rent relative to available living allowance
     const rentRatio = x.e.rent / availableLivingBudget;
@@ -1133,7 +1223,9 @@ export const calculateNeighbourhoods = (
       })`,
       commuteText: `~${item.peakMin} min peak drive (~${item.baselineMin} min off-peak baseline, ${item.roadKm} km road distance)`,
       surplusText: `${formatINR(item.monthlySurplus)}/mo disposable monthly surplus`,
-      depositText: `${formatINR(item.depositRequired)} upfront deposit (${cityData.defaultDepositMonths} mo norm in ${cityData.name})`,
+      depositText: `${formatINR(item.depositRequired)} upfront deposit (${resolvedDepositMonths} mo ${
+        isCustomDepositMonths ? 'custom' : `norm in ${cityData.name}`
+      })`,
     };
 
     // Filter checks

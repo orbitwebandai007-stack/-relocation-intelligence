@@ -14,6 +14,9 @@ import {
 } from 'lucide-react';
 import { CityKey, WorkplaceHub, RelocationState } from '../types';
 import { CITIES, formatINR } from '../data/relocationData';
+import { lpaToMonthlyInHand } from '../services/salaryCalculator';
+
+export { lpaToMonthlyInHand };
 
 interface OnboardingExperienceProps {
   state: RelocationState;
@@ -24,18 +27,6 @@ interface OnboardingExperienceProps {
   onConfirmWorkplace: () => void;
   onBackToOnboarding: () => void;
 }
-
-// Estimate realistic Indian post-tax in-hand monthly salary based on CTC LPA under New Tax Regime
-export const lpaToMonthlyInHand = (lpa: number): number => {
-  if (lpa <= 0) return 0;
-  if (lpa <= 3) return Math.round((lpa * 100000) / 12);
-  if (lpa <= 7) return Math.round((lpa * 100000 * 0.96) / 12);
-  if (lpa <= 12) return Math.round((lpa * 100000 * 0.88) / 12);
-  if (lpa <= 15) return Math.round((lpa * 100000 * 0.82) / 12);
-  if (lpa <= 25) return Math.round((lpa * 100000 * 0.77) / 12);
-  if (lpa <= 40) return Math.round((lpa * 100000 * 0.72) / 12);
-  return Math.round((lpa * 100000 * 0.68) / 12);
-};
 
 export const OnboardingExperience: React.FC<OnboardingExperienceProps> = ({
   state,

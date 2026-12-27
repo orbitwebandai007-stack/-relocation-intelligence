@@ -246,11 +246,11 @@ export const RelocationBlueprint: React.FC<RelocationBlueprintProps> = ({
 
   // Moving cost override handlers
   const handleDepositMonthsChange = (months: number) => {
-    onUpdateState({ depositMonthsOverride: Math.max(1, months) });
+    onUpdateState({ depositMonthsOverride: Math.max(0, months) });
   };
 
   const handleBrokerageChange = (months: number) => {
-    onUpdateState({ brokerageOverride: Math.round(destRent * months) });
+    onUpdateState({ brokerageOverride: Math.max(0, months) });
   };
 
   const handleMoversChange = (amount: number) => {

@@ -18,6 +18,12 @@ import {
   getDrivingRoute,
 } from '../services/routingService';
 import {
+  WORTHWHILE_MAP_STYLE_URL,
+  WORTHWHILE_RASTER_FALLBACK_STYLE,
+  WORTHWHILE_ROUTE_STYLE,
+  applyWorthwhileMapTheme,
+} from '../services/mapStyle';
+import {
   ZoomIn,
   ZoomOut,
   Compass,
@@ -41,6 +47,7 @@ interface MapComponentProps {
   flowPhase?: 'onboarding' | 'workplace_select' | 'recommendations';
   neighbourhoods: ScoredNeighbourhood[];
   selectedId: number | null;
+  hoveredId?: number | null;
   shortlist: number[];
   propType: PropertyType;
   layers: MapLayersState;
@@ -52,6 +59,8 @@ interface MapComponentProps {
   isPanelVisible?: boolean;
   onTogglePanel?: () => void;
   onChangeWorkplace?: () => void;
+  hideBanners?: boolean;
+  onSelectWorkplaceHub?: (hub: WorkplaceHub) => void;
 }
 
 export const MapComponent: React.FC<MapComponentProps> = ({
@@ -61,6 +70,7 @@ export const MapComponent: React.FC<MapComponentProps> = ({
   flowPhase = 'recommendations',
   neighbourhoods,
   selectedId,
+  hoveredId = null,
   shortlist,
   propType,
   layers,
@@ -72,6 +82,8 @@ export const MapComponent: React.FC<MapComponentProps> = ({
   isPanelVisible = true,
   onTogglePanel,
   onChangeWorkplace,
+  hideBanners = false,
+  onSelectWorkplaceHub,
 }) => {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapInstanceRef = useRef<maplibregl.Map | null>(null);
@@ -80,6 +92,7 @@ export const MapComponent: React.FC<MapComponentProps> = ({
   const lastFramedKeyRef = useRef<string>('');
 
   const [mapLoaded, setMapLoaded] = useState(false);
+  const routeAnimFrameRef = useRef<number | null>(null);
   const [activeRoute, setActiveRoute] = useState<RouteInfo | null>(null);
   const [isRoutingLoading, setIsRoutingLoading] = useState(false);
   const [mapZoom, setMapZoom] = useState(12);
@@ -108,82 +121,83 @@ export const MapComponent: React.FC<MapComponentProps> = ({
       : currentCityData.center[0];
     const initialZoom = isInitialOnboarding ? 4.7 : 11.8;
 
-    // High quality light, low-contrast raster basemap
+    // Shared natural light colourful MapLibre vector basemap (OpenFreeMap Bright) with natural raster fallback
+    let usedFallback = false;
     const map = new maplibregl.Map({
       container: mapContainerRef.current,
-      style: {
-        version: 8,
-        sources: {
-          'osm-tiles': {
-            type: 'raster',
-            tiles: [
-              'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-            ],
-            tileSize: 256,
-            maxzoom: 19,
-            attribution: '© OpenStreetMap contributors',
-          },
-        },
-        layers: [
-          {
-            id: 'osm-tiles-layer',
-            type: 'raster',
-            source: 'osm-tiles',
-            minzoom: 0,
-            maxzoom: 19,
-            paint: {
-              'raster-saturation': -0.55,
-              'raster-contrast': -0.1,
-              'raster-brightness-min': 0.05,
-            },
-          },
-        ],
-      },
+      style: WORTHWHILE_MAP_STYLE_URL,
       center: [centerLng, centerLat],
       zoom: initialZoom,
       attributionControl: false,
     });
 
+    map.addControl(
+      new maplibregl.AttributionControl({ compact: true }),
+      'bottom-left'
+    );
+
+    const ensureRouteLayers = () => {
+      if (!map.getSource('commute-route')) {
+        map.addSource('commute-route', {
+          type: 'geojson',
+          data: {
+            type: 'FeatureCollection',
+            features: [],
+          },
+        });
+      }
+
+      if (!map.getLayer('commute-line-casing')) {
+        map.addLayer({
+          id: 'commute-line-casing',
+          type: 'line',
+          source: 'commute-route',
+          paint: {
+            'line-color': WORTHWHILE_ROUTE_STYLE.haloColor,
+            'line-width': WORTHWHILE_ROUTE_STYLE.haloWidth,
+            'line-opacity': WORTHWHILE_ROUTE_STYLE.haloOpacity,
+          },
+        });
+      }
+
+      if (!map.getLayer('commute-line-inner')) {
+        map.addLayer({
+          id: 'commute-line-inner',
+          type: 'line',
+          source: 'commute-route',
+          paint: {
+            'line-color': WORTHWHILE_ROUTE_STYLE.lineColor,
+            'line-width': WORTHWHILE_ROUTE_STYLE.lineWidth,
+            'line-opacity': WORTHWHILE_ROUTE_STYLE.lineOpacity,
+          },
+        });
+      }
+    };
+
+    map.on('style.load', () => {
+      if (!usedFallback) {
+        applyWorthwhileMapTheme(map);
+      }
+      ensureRouteLayers();
+    });
+
     map.on('load', () => {
-      // Add route GeoJSON source
-      map.addSource('commute-route', {
-        type: 'geojson',
-        data: {
-          type: 'FeatureCollection',
-          features: [],
-        },
-      });
-
-      // Casing layer for contrast over roads
-      map.addLayer({
-        id: 'commute-line-casing',
-        type: 'line',
-        source: 'commute-route',
-        paint: {
-          'line-color': '#18231E',
-          'line-width': 6,
-          'line-opacity': 0.65,
-        },
-      });
-
-      // Inner road line with distinct pine color
-      map.addLayer({
-        id: 'commute-line-inner',
-        type: 'line',
-        source: 'commute-route',
-        paint: {
-          'line-color': '#176B50',
-          'line-width': 4,
-          'line-opacity': 0.95,
-        },
-      });
-
+      ensureRouteLayers();
       setMapLoaded(true);
     });
 
     map.on('error', (e: any) => {
-      if (e?.error?.message && !e.error.message.includes('abort')) {
-        console.warn('MapLibre event:', e.error.message);
+      const msg = String(e?.error?.message || '');
+      if (
+        !usedFallback &&
+        (msg.includes('openfreemap') || msg.includes('Failed to fetch') || msg.includes('style'))
+      ) {
+        usedFallback = true;
+        map.setStyle(WORTHWHILE_RASTER_FALLBACK_STYLE);
+        return;
+      }
+      if (msg && !msg.includes('abort')) {
+        console.warn('MapLibre event:', msg);
       }
     });
 
@@ -437,35 +451,94 @@ export const MapComponent: React.FC<MapComponentProps> = ({
         // Notify parent callback so all components see real OSRM road numbers
         onRouteLoaded?.(selectedNeighbourhood.a[0], routeResult);
 
-        // Update GeoJSON route geometry on the MapLibre map only if valid road route exists
+        // Update GeoJSON route geometry on the MapLibre map with smooth drawing animation
         if (routeSource) {
           if (!routeResult.isFallback && routeResult.geometry) {
-            routeSource.setData({
-              type: 'FeatureCollection',
-              features: [
-                {
-                  type: 'Feature',
-                  geometry: routeResult.geometry,
-                  properties: {},
-                },
-              ],
-            });
+            const allCoords = routeResult.geometry.coordinates || [];
 
             if (map.getLayer('commute-line-inner')) {
-              map.setPaintProperty('commute-line-inner', 'line-color', '#176B50');
+              map.setPaintProperty('commute-line-inner', 'line-color', WORTHWHILE_ROUTE_STYLE.lineColor);
               map.setPaintProperty('commute-line-inner', 'line-dasharray', [1, 0]);
             }
 
+            if (routeAnimFrameRef.current) {
+              cancelAnimationFrame(routeAnimFrameRef.current);
+              routeAnimFrameRef.current = null;
+            }
+
+            if (allCoords.length > 2) {
+              // Smooth progressive road trace animation from office to destination
+              const startTime = performance.now();
+              const duration = 480; // ~480ms smooth draw
+
+              const animateRoad = (currentTime: number) => {
+                if (!isMounted) return;
+                const elapsed = currentTime - startTime;
+                const progress = Math.min(1, elapsed / duration);
+                // Cubic ease-out
+                const ease = 1 - Math.pow(1 - progress, 3);
+                const count = Math.max(2, Math.floor(ease * (allCoords.length - 1)) + 1);
+                const currentCoords = allCoords.slice(0, count);
+
+                routeSource.setData({
+                  type: 'FeatureCollection',
+                  features: [
+                    {
+                      type: 'Feature',
+                      geometry: {
+                        type: 'LineString',
+                        coordinates: currentCoords,
+                      },
+                      properties: {},
+                    },
+                  ],
+                });
+
+                if (progress < 1) {
+                  routeAnimFrameRef.current = requestAnimationFrame(animateRoad);
+                } else {
+                  routeSource.setData({
+                    type: 'FeatureCollection',
+                    features: [
+                      {
+                        type: 'Feature',
+                        geometry: routeResult.geometry,
+                        properties: {},
+                      },
+                    ],
+                  });
+                  routeAnimFrameRef.current = null;
+                }
+              };
+
+              routeAnimFrameRef.current = requestAnimationFrame(animateRoad);
+            } else {
+              routeSource.setData({
+                type: 'FeatureCollection',
+                features: [
+                  {
+                    type: 'Feature',
+                    geometry: routeResult.geometry,
+                    properties: {},
+                  },
+                ],
+              });
+            }
+
             // Gently adjust camera if the route road detour extends beyond previous bounds
-            if (routeResult.geometry.coordinates && routeResult.geometry.coordinates.length > 0) {
+            if (allCoords.length > 0) {
               frameSelection(
                 selectedNeighbourhood,
                 workplace,
-                routeResult.geometry.coordinates,
+                allCoords,
                 600
               );
             }
           } else {
+            if (routeAnimFrameRef.current) {
+              cancelAnimationFrame(routeAnimFrameRef.current);
+              routeAnimFrameRef.current = null;
+            }
             routeSource.setData({
               type: 'FeatureCollection',
               features: [],
@@ -482,6 +555,10 @@ export const MapComponent: React.FC<MapComponentProps> = ({
 
     return () => {
       isMounted = false;
+      if (routeAnimFrameRef.current) {
+        cancelAnimationFrame(routeAnimFrameRef.current);
+        routeAnimFrameRef.current = null;
+      }
     };
   }, [selectedId, workplace?.lat, workplace?.lng, mapLoaded, layers.c, isPanelVisible]);
 
@@ -504,45 +581,146 @@ export const MapComponent: React.FC<MapComponentProps> = ({
       return;
     }
 
-    // PHASE 2: In workplace selection, render only candidate workplace marker if present
+    // PHASE 2: In workplace selection, pinpoint all city office locations on the map
     if (flowPhase === 'workplace_select') {
+      const currentCityData = CITIES[city] || CITIES.blr;
       const activeCandidate = candidateWp || workplace;
-      if (activeCandidate) {
-        const officeContainer = document.createElement('div');
-        officeContainer.className = 'relative flex items-center justify-center cursor-pointer';
 
-        // Pulsing radar ring
+      // Pinpoint each known office hub of the city as an interactive map pin
+      currentCityData.hubs.forEach((hub) => {
+        const [hubName, hubLat, hubLng] = hub;
+        const isSelected = activeCandidate?.name === hubName;
+
+        const pinContainer = document.createElement('div');
+        pinContainer.className = 'relative flex items-center justify-center cursor-pointer select-none';
+
+        if (isSelected) {
+          // Radar pulsing ring for the selected office
+          const radar = document.createElement('div');
+          radar.className = 'radar-ring';
+          pinContainer.appendChild(radar);
+
+          const markerEl = document.createElement('div');
+          markerEl.style.cssText = `
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+            background: #163300;
+            color: #FFFFFF;
+            padding: 6px 14px 6px 8px;
+            border-radius: 9999px;
+            border: 1.5px solid #163300;
+            box-shadow: 0 0 0 4px rgba(159, 232, 112, 0.48), 0 6px 18px rgba(22, 51, 0, 0.34);
+            font-family: 'Inter', sans-serif;
+            z-index: 1000;
+            transition: transform 0.15s ease;
+          `;
+          markerEl.innerHTML = `
+            <span style="display:inline-flex; align-items:center; justify-content:center; width:20px; height:20px; border-radius:50%; background:#9FE870; color:#163300; flex-shrink:0;">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="4" y="2" width="16" height="20" rx="2" ry="2"></rect>
+                <path d="M9 22v-4h6v4"></path>
+              </svg>
+            </span>
+            <span style="font-size:12px; font-weight:600; color:#FFFFFF; white-space:nowrap; letter-spacing:-0.01em;">
+              ${hubName}
+            </span>
+          `;
+          pinContainer.appendChild(markerEl);
+        } else {
+          // Clean unselected office hub pin with Worthwhile white pill & subtle shadow
+          const markerEl = document.createElement('div');
+          markerEl.style.cssText = `
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            background: #FFFFFF;
+            color: #162117;
+            padding: 5px 12px 5px 8px;
+            border-radius: 9999px;
+            border: 1px solid #D5DBD2;
+            box-shadow: 0 2px 8px rgba(22, 33, 23, 0.14), 0 1px 2px rgba(22, 33, 23, 0.08);
+            font-family: 'Inter', sans-serif;
+            transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+          `;
+          markerEl.innerHTML = `
+            <span style="display:inline-flex; align-items:center; justify-content:center; width:7px; height:7px; border-radius:50%; background:#4E5B4B; flex-shrink:0;"></span>
+            <span style="font-size:11.5px; font-weight:600; color:#162117; white-space:nowrap;">
+              ${hubName}
+            </span>
+          `;
+          pinContainer.appendChild(markerEl);
+        }
+
+        pinContainer.addEventListener('click', (e) => {
+          e.stopPropagation();
+          onSelectWorkplaceHub?.({
+            name: hubName,
+            lat: hubLat,
+            lng: hubLng,
+          });
+        });
+
+        const marker = new maplibregl.Marker({
+          element: pinContainer,
+          anchor: 'center',
+        })
+          .setLngLat([hubLng, hubLat])
+          .addTo(map);
+
+        markersRef.current.push(marker);
+      });
+
+      // If active candidate is a custom clicked location that isn't one of the standard hubs, render it as well
+      const isCustomLocation =
+        activeCandidate &&
+        !currentCityData.hubs.some((h) => h[0] === activeCandidate.name);
+
+      if (isCustomLocation && activeCandidate) {
+        const customContainer = document.createElement('div');
+        customContainer.className = 'relative flex items-center justify-center cursor-pointer';
+
         const radar = document.createElement('div');
         radar.className = 'radar-ring';
-        officeContainer.appendChild(radar);
+        customContainer.appendChild(radar);
 
-        // Office badge label
-        const officeEl = document.createElement('div');
-        officeEl.className = 'custom-office-marker';
-        officeEl.innerHTML = `
-          <span class="custom-office-icon-badge">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="4" y="2" width="16" height="20" rx="2" ry="2"></rect>
-              <path d="M9 22v-4h6v4"></path>
-              <path d="M8 6h.01"></path>
-              <path d="M16 6h.01"></path>
-              <path d="M8 10h.01"></path>
-              <path d="M16 10h.01"></path>
+        const customEl = document.createElement('div');
+        customEl.style.cssText = `
+          display: inline-flex;
+          align-items: center;
+          gap: 7px;
+          background: #163300;
+          color: #FFFFFF;
+          padding: 6px 14px 6px 8px;
+          border-radius: 9999px;
+          border: 1.5px solid #163300;
+          box-shadow: 0 0 0 4px rgba(159, 232, 112, 0.48), 0 6px 18px rgba(22, 51, 0, 0.34);
+          font-family: 'Inter', sans-serif;
+          z-index: 1000;
+        `;
+        customEl.innerHTML = `
+          <span style="display:inline-flex; align-items:center; justify-content:center; width:20px; height:20px; border-radius:50%; background:#9FE870; color:#163300; flex-shrink:0;">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2a8 8 0 0 0-8 8c0 5.25 8 12 8 12s8-6.75 8-12a8 8 0 0 0-8-8z"></path>
+              <circle cx="12" cy="10" r="3"></circle>
             </svg>
           </span>
-          <span>Target Office · ${activeCandidate.name}</span>
+          <span style="font-size:12px; font-weight:600; color:#FFFFFF; white-space:nowrap;">
+            ${activeCandidate.name}
+          </span>
         `;
-        officeContainer.appendChild(officeEl);
+        customContainer.appendChild(customEl);
 
-        const officeMarker = new maplibregl.Marker({
-          element: officeContainer,
+        const customMarker = new maplibregl.Marker({
+          element: customContainer,
           anchor: 'center',
         })
           .setLngLat([activeCandidate.lng, activeCandidate.lat])
           .addTo(map);
 
-        markersRef.current.push(officeMarker);
+        markersRef.current.push(customMarker);
       }
+
       return;
     }
 
@@ -709,6 +887,7 @@ export const MapComponent: React.FC<MapComponentProps> = ({
         doubleContainer.appendChild(radar);
 
         const isSelected = selectedId === targetNeighbourhood.i;
+        const isHovered = hoveredId === targetNeighbourhood.i;
         const isShortlisted = shortlist.includes(targetNeighbourhood.i);
         const rentK = Math.round(targetNeighbourhood.x.e.rent / 1000);
         const badgeModifier =
@@ -721,7 +900,7 @@ export const MapComponent: React.FC<MapComponentProps> = ({
         const doublePillEl = document.createElement('div');
         doublePillEl.className = `custom-double-pill ${
           isSelected ? 'is-active' : ''
-        } ${isShortlisted ? 'is-shortlisted' : ''}`;
+        } ${isHovered ? 'is-hovered' : ''} ${isShortlisted ? 'is-shortlisted' : ''}`;
         doublePillEl.innerHTML = `
           <!-- Office Segment (Always Visible) -->
           <div class="custom-double-pill-office" title="Target Workplace: ${workplace.name}">
@@ -735,7 +914,7 @@ export const MapComponent: React.FC<MapComponentProps> = ({
                 <path d="M16 10h.01"></path>
               </svg>
             </span>
-            <span class="text-[10px] font-mono uppercase tracking-wider text-[#C8E6A0] font-bold hidden sm:inline">Office:</span>
+            <span class="text-[10px] font-mono uppercase tracking-wider text-[#9FE870] font-bold hidden sm:inline">Office:</span>
             <span class="font-bold text-white tracking-tight max-w-[100px] sm:max-w-[130px] truncate">${workplace.name}</span>
           </div>
 
@@ -763,8 +942,8 @@ export const MapComponent: React.FC<MapComponentProps> = ({
 
         markersRef.current.push(doubleMarker);
 
-        // If the overlapping neighbourhood is selected, open its popup right above the double pill
-        if (isSelected) {
+        // If the overlapping neighbourhood is selected, open its popup right above the double pill if not hidden
+        if (isSelected && !hideBanners) {
           popupRef.current = new maplibregl.Popup({
             closeButton: false,
             closeOnClick: false,
@@ -807,7 +986,7 @@ export const MapComponent: React.FC<MapComponentProps> = ({
               <path d="M16 10h.01"></path>
             </svg>
           </span>
-          <span class="text-[10px] font-mono uppercase tracking-wider text-[#C8E6A0] font-bold">Office:</span>
+          <span class="text-[10px] font-mono uppercase tracking-wider text-[#9FE870] font-bold">Office:</span>
           <span class="font-bold text-white tracking-tight">${workplace.name}</span>
         `;
         officeContainer.appendChild(officeEl);
@@ -851,6 +1030,7 @@ export const MapComponent: React.FC<MapComponentProps> = ({
         if (index === overlappingNeighbourhoodIndex) return;
 
         const isSelected = selectedId === q.i;
+        const isHovered = hoveredId === q.i;
         const isShortlisted = shortlist.includes(q.i);
         const rentK = Math.round(q.x.e.rent / 1000);
 
@@ -860,7 +1040,7 @@ export const MapComponent: React.FC<MapComponentProps> = ({
         const markerContainer = document.createElement('div');
         markerContainer.className = `locality-marker-pin ${
           isSelected ? 'is-active' : ''
-        } ${isShortlisted ? 'is-shortlisted' : ''}`;
+        } ${isHovered ? 'is-hovered' : ''} ${isShortlisted ? 'is-shortlisted' : ''}`;
 
         markerContainer.innerHTML = `
           <span class="locality-marker-badge ${badgeModifier}">${index + 1}</span>
@@ -886,8 +1066,8 @@ export const MapComponent: React.FC<MapComponentProps> = ({
 
         markersRef.current.push(marker);
 
-        // Open popup for selected neighbourhood with proper padding, width, and unclipped badges
-        if (isSelected) {
+        // Open popup for selected neighbourhood with proper padding, width, and unclipped badges if not hidden
+        if (isSelected && !hideBanners) {
           popupRef.current = new maplibregl.Popup({
             closeButton: false,
             closeOnClick: false,
@@ -905,14 +1085,21 @@ export const MapComponent: React.FC<MapComponentProps> = ({
   }, [
     neighbourhoods,
     selectedId,
+    hoveredId,
     shortlist,
     layers,
     workplace,
+    candidateWp,
+    candidateWp?.name,
+    candidateWp?.lat,
+    candidateWp?.lng,
+    flowPhase,
     city,
     mapLoaded,
     propType,
     activeRoute,
     mapZoom,
+    hideBanners,
   ]);
 
   const handleZoom = (delta: number) => {
@@ -1039,7 +1226,7 @@ export const MapComponent: React.FC<MapComponentProps> = ({
         </div>
 
         {/* Floating Route Telemetry HUD Card (Positioned in stack directly below top bar with guaranteed spacing) */}
-        {flowPhase === 'recommendations' && selectedNeighbourhood && workplace && layers.c && (
+        {flowPhase === 'recommendations' && selectedNeighbourhood && workplace && layers.c && !hideBanners && (
           <div className="pointer-events-auto w-[310px] sm:w-[350px] max-w-[calc(100vw-2rem)] bg-white/95 backdrop-blur-md p-3.5 sm:p-4 rounded-2xl border border-[#E5EAE5] shadow-sm space-y-2.5 transition-all">
             <div className="flex items-start justify-between gap-2.5">
               <div className="min-w-0 flex-1">

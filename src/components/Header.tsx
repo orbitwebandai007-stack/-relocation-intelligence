@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { RotateCcw, ArrowRight, Home, Check, Menu, X } from 'lucide-react';
+import { RotateCcw, ArrowRight, Home, Check, Menu, X, Layout } from 'lucide-react';
 import { STEPS } from '../data/relocationData';
 import { CityKey, WorkplaceHub } from '../types';
 
@@ -18,6 +18,7 @@ interface HeaderProps {
   onResumePlan?: () => void;
   onSelectCity?: (cityKey: CityKey) => void;
   onReset: () => void;
+  onOpenWireframes?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -31,6 +32,7 @@ export const Header: React.FC<HeaderProps> = ({
   onStartNewPlan,
   onResumePlan,
   onReset,
+  onOpenWireframes,
 }) => {
   const [activeNav, setActiveNav] = useState('Home');
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
@@ -299,6 +301,19 @@ export const Header: React.FC<HeaderProps> = ({
                 </button>
               )}
 
+              {/* 12-Screen Wireframes Gallery Button */}
+              {onOpenWireframes && (
+                <button
+                  type="button"
+                  onClick={onOpenWireframes}
+                  className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-full text-xs font-semibold text-[#18231E] bg-white/90 hover:bg-white backdrop-blur-md border border-[#E5EAE5] shadow-xs transition-all active:scale-95 cursor-pointer"
+                  title="View 12 Desktop Web Application Wireframes"
+                >
+                  <Layout className="w-3.5 h-3.5 text-[#176B50]" />
+                  <span>12 Wireframes</span>
+                </button>
+              )}
+
               {/* High Contrast Pill CTA matching site aesthetic */}
               <button
                 onClick={onStartNewPlan || (() => onGoStep?.(0))}
@@ -366,6 +381,20 @@ export const Header: React.FC<HeaderProps> = ({
                 <span>Launch Relocation Planner</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
+
+              {onOpenWireframes && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMobileMenuOpen(false);
+                    onOpenWireframes();
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-white border border-[#E5EAE5] text-[#18231E] font-semibold text-xs active:scale-98"
+                >
+                  <Layout className="w-3.5 h-3.5 text-[#176B50]" />
+                  <span>12-Screen Wireframes Gallery</span>
+                </button>
+              )}
 
               {maxStep > 0 && (
                 <button
